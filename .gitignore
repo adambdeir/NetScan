@@ -1,0 +1,46 @@
+# ---------------------------------------------------------------------------
+# NetScan .gitignore
+# Excludes Visual Studio build output and local-only files so only source,
+# project, and solution files are tracked.
+# ---------------------------------------------------------------------------
+
+# Build output (C# and native C++)
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+Win32/
+[Aa][Rr][Mm]64/
+
+# Visual Studio working folders / user settings
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.VC.db
+*.VC.VC.opendb
+
+# Build intermediates / native artifacts
+*.obj
+*.pdb
+*.ilk
+*.idb
+*.tlog
+*.log
+*.lastbuildstate
+*.exp
+*.lib
+*.dll
+*.exe
+
+# NuGet
+*.nupkg
+packages/
+
+# OS noise
+Thumbs.db
+desktop.ini
+.DS_Store

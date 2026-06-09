@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{C89222BD-7BFA-4F24-A1ED-684D1D8A6DC8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{062A303C-A118-455C-AED0-9B2AE0B67D96}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="ArpHelper.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BannerGrabber.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="HostNameHelper.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="IcmpHelper.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="IpRangeHelper.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="NativeLogger.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="NetScanNative.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="ScannerEngine.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="SnmpHelper.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="TcpScanner.h"><Filter>Header Files</Filter></ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ArpHelper.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BannerGrabber.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="HostNameHelper.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="IcmpHelper.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="IpRangeHelper.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="NativeLogger.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="NetScanNative.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="ScannerEngine.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="SnmpHelper.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="TcpScanner.cpp"><Filter>Source Files</Filter></ClCompile>
+  </ItemGroup>
+</Project>
