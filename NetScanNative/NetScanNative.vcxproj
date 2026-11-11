@@ -19,7 +19,7 @@
     </ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
-    <VCProjectVersion>17.0</VCProjectVersion>
+    <VCProjectVersion>18.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{B35B4D54-8DD4-4E72-8B75-63D2E34901C9}</ProjectGuid>
     <RootNamespace>NetScanNative</RootNamespace>
@@ -29,26 +29,26 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
@@ -68,6 +68,17 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <!--
+    Keep the DLL in the solution x64 (or x86) folder for both solution builds and
+    project-reference builds. A default standalone build would write under NetScanNative\x64,
+    and the C# project would embed a file the native Clean had already deleted.
+  -->
+  <PropertyGroup Condition="'$(Platform)'=='x64'">
+    <OutDir>$(ProjectDir)..\x64\$(Configuration)\</OutDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Platform)'=='Win32'">
+    <OutDir>$(ProjectDir)..\x86\$(Configuration)\</OutDir>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level4</WarningLevel>
@@ -94,6 +105,8 @@
       <PreprocessorDefinitions>WIN32;NOMINMAX;NDEBUG;NETSCANNATIVE_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
+      <!-- Static CRT so a fresh Windows PC does not need the Visual C++ redistributable. -->
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -132,6 +145,8 @@
       <PreprocessorDefinitions>NOMINMAX;NDEBUG;NETSCANNATIVE_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
+      <!-- Static CRT so a fresh Windows PC does not need the Visual C++ redistributable. -->
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -155,7 +170,12 @@
     <ClInclude Include="NameResolver.h" />
     <ClInclude Include="NativeLogger.h" />
     <ClInclude Include="NetScanNative.h" />
+    <ClInclude Include="ScanThrottle.h" />
     <ClInclude Include="ScannerEngine.h" />
+    <ClInclude Include="ServiceFingerprinter.h" />
+    <ClInclude Include="stdafx.h" />
+    <ClInclude Include="SynScanner.h" />
+    <ClInclude Include="TargetPlanner.h" />
     <ClInclude Include="ServiceProbeHelper.h" />
     <ClInclude Include="SnmpHelper.h" />
     <ClInclude Include="TcpScanner.h" />
@@ -172,11 +192,18 @@
     <ClCompile Include="NameResolver.cpp" />
     <ClCompile Include="NativeLogger.cpp" />
     <ClCompile Include="NetScanNative.cpp" />
+    <ClCompile Include="ScanThrottle.cpp" />
     <ClCompile Include="ScannerEngine.cpp" />
+    <ClCompile Include="ServiceFingerprinter.cpp" />
+    <ClCompile Include="SynScanner.cpp" />
+    <ClCompile Include="TargetPlanner.cpp" />
     <ClCompile Include="ServiceProbeHelper.cpp" />
     <ClCompile Include="SnmpHelper.cpp" />
     <ClCompile Include="TcpScanner.cpp" />
     <ClCompile Include="UdpDiscoveryHelper.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="NetScanNative.pch" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

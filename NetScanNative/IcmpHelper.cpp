@@ -1,5 +1,7 @@
 #include "IcmpHelper.h"
 
+#include "ScanThrottle.h"
+
 #include <WinSock2.h>
 #include <Windows.h>
 #include <Iphlpapi.h>
@@ -9,6 +11,11 @@
 IcmpProbeResult IcmpHelper::Probe(uint32_t ipAddressNbo, int timeoutMs)
 {
     IcmpProbeResult result;
+    if (!ScanThrottle::Instance().AcquireProbe(ipAddressNbo))
+    {
+        result.errorMessage = "ICMP probe cancelled.";
+        return result;
+    }
 
     HANDLE icmpHandle = IcmpCreateFile();
     if (icmpHandle == INVALID_HANDLE_VALUE)
@@ -40,6 +47,7 @@ IcmpProbeResult IcmpHelper::Probe(uint32_t ipAddressNbo, int timeoutMs)
             auto* reply = reinterpret_cast<PICMP_ECHO_REPLY>(replyBuffer.data());
             result.succeeded = reply->Status == IP_SUCCESS;
             result.roundTripTimeMs = reply->RoundTripTime;
+            result.ttl = reply->Options.Ttl;
         }
         else
         {

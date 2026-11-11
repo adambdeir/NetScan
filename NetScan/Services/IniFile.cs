@@ -11,10 +11,26 @@ public static class IniFile
 
     public const string IniFilePath = @"C:\Temp\NetScan\NetScan.ini";
     private const string DefaultOutputFolderKey = "OutputFolder";
+    public const string LogSizeLimitKey = "LogSizeLimitMB";
+    public const int DefaultLogSizeLimitMegabytes = 10;
+    public const int MinimumLogSizeLimitMegabytes = 1;
+    public const int MaximumLogSizeLimitMegabytes = 1024;
 
     #endregion
 
     #region Public Methods
+
+    /// <summary>
+    /// Reads the log size limit in megabytes. A missing, corrupt, or out-of-range value falls back to
+    /// the default or is clamped, and the value in use is written back so the key is visible in the INI.
+    /// </summary>
+    public static int ReadLogSizeLimitMegabytes()
+    {
+        int limit = ReadInt(LogSizeLimitKey, DefaultLogSizeLimitMegabytes, MinimumLogSizeLimitMegabytes, MaximumLogSizeLimitMegabytes);
+        WriteInt(LogSizeLimitKey, limit);
+        AppLogger.LogInfo($"Log size limit loaded from INI: {limit} MB.");
+        return limit;
+    }
 
     /// <summary>
     /// Creates the default INI file if it does not exist.
@@ -32,7 +48,9 @@ public static class IniFile
                 {
                     "# NetScan configuration",
                     "# Future scanner settings, API tokens, feature flags, or bridge options can be added here.",
-                    $"OutputFolder={AppLogger.BaseFolder}\\"
+                    $"OutputFolder={AppLogger.BaseFolder}\\",
+                    "# Size of NetScan.log, in MB, at which NetScan asks whether to save a copy or start fresh.",
+                    $"{LogSizeLimitKey}={DefaultLogSizeLimitMegabytes}"
                 };
 
                 File.WriteAllLines(IniFilePath, lines);
@@ -79,6 +97,75 @@ public static class IniFile
         catch (Exception ex)
         {
             AppLogger.LogError("Failed to save output folder to INI.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Reads an integer setting and falls back when the key is missing, corrupt, or outside the allowed range.
+    /// </summary>
+    public static int ReadInt(string key, int fallback, int minimum, int maximum)
+    {
+        try
+        {
+            string? raw = ReadValue(key);
+            if (!int.TryParse(raw, out int parsed))
+            {
+                return fallback;
+            }
+
+            return Math.Clamp(parsed, minimum, maximum);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.LogError($"Failed to read INI integer '{key}'.", ex);
+            return fallback;
+        }
+    }
+
+    /// <summary>
+    /// Reads a string setting. A missing key returns the fallback rather than throwing.
+    /// </summary>
+    public static string ReadString(string key, string fallback)
+    {
+        try
+        {
+            string? raw = ReadValue(key);
+            return string.IsNullOrWhiteSpace(raw) ? fallback : raw;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.LogError($"Failed to read INI string '{key}'.", ex);
+            return fallback;
+        }
+    }
+
+    /// <summary>
+    /// Writes one integer setting. Logging failures are swallowed inside WriteValue's caller contract.
+    /// </summary>
+    public static void WriteInt(string key, int value)
+    {
+        try
+        {
+            WriteValue(key, value.ToString());
+        }
+        catch (Exception ex)
+        {
+            AppLogger.LogError($"Failed to write INI integer '{key}'.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Writes one string setting without disturbing unrelated keys.
+    /// </summary>
+    public static void WriteString(string key, string value)
+    {
+        try
+        {
+            WriteValue(key, value ?? string.Empty);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.LogError($"Failed to write INI string '{key}'.", ex);
         }
     }
 

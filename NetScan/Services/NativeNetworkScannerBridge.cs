@@ -14,7 +14,9 @@ public sealed class NativeNetworkScannerBridge : INetworkScanner
 
     private static readonly int[] DefaultPorts =
     {
+        21,
         22,
+        23,
         25,
         53,
         80,
@@ -24,7 +26,8 @@ public sealed class NativeNetworkScannerBridge : INetworkScanner
         445,
         554,
         8080,
-        3389
+        3389,
+        8443
     };
 
     #endregion
@@ -248,9 +251,9 @@ public sealed class NativeNetworkScannerBridge : INetworkScanner
         }
         else
         {
-            if (request.Cidr < 16 || request.Cidr > 32)
+            if (request.Cidr < 12 || request.Cidr > 32)
             {
-                throw new InvalidOperationException("The native scanner supports CIDR prefixes between /16 and /32, or an explicit IP range.");
+                throw new InvalidOperationException("The native scanner supports CIDR prefixes between /12 and /32, or an explicit IP range.");
             }
 
             targetSpec = $"{request.SubnetAddress}/{request.Cidr}";
@@ -275,7 +278,7 @@ public sealed class NativeNetworkScannerBridge : INetworkScanner
             TcpTimeoutMs = 300,
             IcmpTimeoutMs = 500,
             SnmpTimeoutMs = request.SnmpTimeoutMs > 0 ? request.SnmpTimeoutMs : 750,
-            MaxWorkerThreads = 64,
+            MaxWorkerThreads = request.MaxInFlightHosts > 0 ? request.MaxInFlightHosts : 64,
             IncludeArp = 1,
             IncludeIcmp = request.IncludeIcmp ? 1 : 0,
             IncludeTcp = 1,
@@ -295,7 +298,18 @@ public sealed class NativeNetworkScannerBridge : INetworkScanner
             UseTlsCertificateInspection = ToNativeFlag(request.UseTlsCertificateInspection),
             NameProbeTimeoutMs = request.NameProbeTimeoutMs > 0 ? request.NameProbeTimeoutMs : 1000,
             UdpDiscoveryTimeoutMs = request.UdpDiscoveryTimeoutMs > 0 ? request.UdpDiscoveryTimeoutMs : 1000,
-            SnmpCommunity = string.IsNullOrWhiteSpace(request.SnmpCommunity) ? "public" : request.SnmpCommunity
+            SnmpCommunity = string.IsNullOrWhiteSpace(request.SnmpCommunity) ? "public" : request.SnmpCommunity,
+            MaxGlobalProbesPerSecond = request.MaxGlobalProbesPerSecond,
+            MaxPer24ProbesPerSecond = request.MaxPer24ProbesPerSecond,
+            MaxInFlightHosts = request.MaxInFlightHosts,
+            ConnectRetries = request.ConnectRetries,
+            RandomizeOrder = ToNativeFlag(request.RandomizeOrder),
+            RandomSeed = request.RandomSeed,
+            ShardCount = request.ShardCount,
+            ShardIndex = request.ShardIndex,
+            UseSynScan = ToNativeFlag(request.UseSynScan),
+            AdditionalTargets = request.AdditionalTargets ?? string.Empty,
+            Exclusions = request.Exclusions ?? string.Empty
         };
     }
 
@@ -375,7 +389,15 @@ public sealed class NativeNetworkScannerBridge : INetworkScanner
             PortStates = portStates,
             LastResponseTime = ConvertLastResponseTime(nativeAsset.LastResponseUtc),
             DiscoveryNotes = discoveryNotes,
-            Notes = combinedNotes
+            Notes = combinedNotes,
+            IcmpRoundTripMs = nativeAsset.IcmpRoundTripMs > 0 ? nativeAsset.IcmpRoundTripMs : null,
+            Ttl = nativeAsset.Ttl > 0 ? nativeAsset.Ttl : null,
+            HttpTitle = nativeAsset.HttpTitle ?? string.Empty,
+            HttpServerHeader = nativeAsset.HttpServerHeader ?? string.Empty,
+            SshBanner = nativeAsset.SshBanner ?? string.Empty,
+            SnmpSysName = nativeAsset.SnmpSysName ?? string.Empty,
+            SnmpSysDescr = nativeAsset.SnmpSysDescr ?? string.Empty,
+            SnmpSysObjectId = nativeAsset.SnmpSysObjectId ?? string.Empty
         };
     }
 

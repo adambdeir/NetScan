@@ -1,5 +1,7 @@
 #include "SnmpHelper.h"
 
+#include "ScanThrottle.h"
+
 #include <WinSock2.h>
 #include <algorithm>
 #include <cstring>
@@ -200,6 +202,11 @@ namespace
         int timeoutMs,
         std::string& value)
     {
+        if (!ScanThrottle::Instance().AcquireProbe(address.sin_addr.s_addr))
+        {
+            return false;
+        }
+
         std::vector<unsigned char> request = BuildGetRequest(community, oidTlv);
         sendto(
             socketHandle,

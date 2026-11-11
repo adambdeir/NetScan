@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cctype>
 #include <fstream>
+#include <mutex>
 #include <unordered_map>
 
 namespace
@@ -71,51 +72,65 @@ namespace
         return oui;
     }
 
-    std::string LookupFromCsv(const std::string& oui)
+    // Loads C:\Temp\NetScan\oui.csv once. The bundled file has tens of thousands of rows, so
+    // scanning it again for every host would dominate scan time.
+    const std::unordered_map<std::string, std::string>& OuiDatabase()
     {
-        std::ifstream file("C:\\Temp\\NetScan\\oui.csv");
-        if (!file.is_open())
+        static std::unordered_map<std::string, std::string> table;
+        static std::once_flag loaded;
+
+        std::call_once(loaded, []()
         {
-            if (!g_missingOuiLogged.exchange(true))
+            std::ifstream file("C:\\Temp\\NetScan\\oui.csv");
+            if (!file.is_open())
             {
-                NativeLogger::Info(
-                    "OUI database not found. Manufacturer will use other discovery methods or Unknown Manufacturer.");
+                if (!g_missingOuiLogged.exchange(true))
+                {
+                    NativeLogger::Info(
+                        "OUI database not found. Manufacturer will use other discovery methods or Unknown Manufacturer.");
+                }
+
+                return;
             }
 
-            return "";
-        }
-
-        std::string line;
-        while (std::getline(file, line))
-        {
-            size_t commaIndex = line.find(',');
-            if (commaIndex == std::string::npos)
+            std::string line;
+            while (std::getline(file, line))
             {
-                continue;
-            }
+                size_t commaIndex = line.find(',');
+                if (commaIndex == std::string::npos)
+                {
+                    continue;
+                }
 
-            std::string fileOui = line.substr(0, commaIndex);
-            fileOui.erase(std::remove(fileOui.begin(), fileOui.end(), '-'), fileOui.end());
-            fileOui.erase(std::remove(fileOui.begin(), fileOui.end(), ':'), fileOui.end());
-            fileOui.erase(std::remove(fileOui.begin(), fileOui.end(), ' '), fileOui.end());
-            std::transform(fileOui.begin(), fileOui.end(), fileOui.begin(),
-                [](unsigned char value) { return static_cast<char>(std::toupper(value)); });
+                std::string fileOui = line.substr(0, commaIndex);
+                fileOui.erase(std::remove(fileOui.begin(), fileOui.end(), '-'), fileOui.end());
+                fileOui.erase(std::remove(fileOui.begin(), fileOui.end(), ':'), fileOui.end());
+                fileOui.erase(std::remove(fileOui.begin(), fileOui.end(), ' '), fileOui.end());
+                std::transform(fileOui.begin(), fileOui.end(), fileOui.begin(),
+                    [](unsigned char value) { return static_cast<char>(std::toupper(value)); });
 
-            if (fileOui == oui)
-            {
+                if (fileOui.size() != 6)
+                {
+                    continue;
+                }
+
                 std::string manufacturer = line.substr(commaIndex + 1);
-                // Trim trailing CR/whitespace that survive cross-platform CSV editing.
                 while (!manufacturer.empty() &&
                        (manufacturer.back() == '\r' || manufacturer.back() == '\n' || manufacturer.back() == ' '))
                 {
                     manufacturer.pop_back();
                 }
 
-                return manufacturer;
+                if (!manufacturer.empty())
+                {
+                    table.emplace(fileOui, manufacturer);
+                }
             }
-        }
 
-        return "";
+            NativeLogger::Info("OUI database loaded. Entries=" + std::to_string(table.size()));
+        });
+
+        return table;
     }
 }
 
@@ -127,10 +142,11 @@ std::string ManufacturerResolver::LookupOui(const std::string& macText)
         return "";
     }
 
-    std::string fromCsv = LookupFromCsv(oui);
-    if (!fromCsv.empty())
+    const auto& database = OuiDatabase();
+    auto csvMatch = database.find(oui);
+    if (csvMatch != database.end())
     {
-        return fromCsv;
+        return csvMatch->second;
     }
 
     const auto& builtIn = BuiltInOuiVendors();

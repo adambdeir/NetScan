@@ -6,6 +6,101 @@
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Publishing with -r win-x64 produces one self-contained exe. Normal builds stay framework-dependent. -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <SelfContained Condition="'$(RuntimeIdentifier)' != ''">true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <ApplicationIcon>Assets\NetScan.ico</ApplicationIcon>
+    <Company>Mastermind Corp</Company>
+    <Product>NetScan</Product>
+    <Copyright>Copyright © Mastermind Corp</Copyright>
+    <Description>Network discovery and asset audit from Mastermind Corp.</Description>
+    <VersionFile>$(MSBuildThisFileDirectory)BuildVersion.txt</VersionFile>
+    <IncrementVersionOnBuild Condition="'$(IncrementVersionOnBuild)' == ''">true</IncrementVersionOnBuild>
+    <!-- These attributes are written from BuildVersion.txt so the patch can advance each compile. -->
+    <GenerateAssemblyCompanyAttribute>false</GenerateAssemblyCompanyAttribute>
+    <GenerateAssemblyProductAttribute>false</GenerateAssemblyProductAttribute>
+    <GenerateAssemblyTitleAttribute>false</GenerateAssemblyTitleAttribute>
+    <GenerateAssemblyCopyrightAttribute>false</GenerateAssemblyCopyrightAttribute>
+    <GenerateAssemblyDescriptionAttribute>false</GenerateAssemblyDescriptionAttribute>
+    <GenerateAssemblyVersionAttribute>false</GenerateAssemblyVersionAttribute>
+    <GenerateAssemblyFileVersionAttribute>false</GenerateAssemblyFileVersionAttribute>
+    <GenerateAssemblyInformationalVersionAttribute>false</GenerateAssemblyInformationalVersionAttribute>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ClosedXML" Version="0.105.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\MastermindCorp.png">
+      <LogicalName>NetScan.Assets.MastermindCorp.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Data\oui.csv">
+      <LogicalName>NetScan.Data.oui.csv</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <!--
+    NetScanNative is a C++ project. ReferenceOutputAssembly is false because it has no managed assembly.
+    SetPlatform keeps the reference on x64 when this project is built as Any CPU.
+    SkipGetTargetFrameworkProperties avoids asking the vcxproj for a TargetFramework.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\NetScanNative\NetScanNative.vcxproj">
+      <Project>{B35B4D54-8DD4-4E72-8B75-63D2E34901C9}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <SkipGetTargetFrameworkProperties>true</SkipGetTargetFrameworkProperties>
+      <SetPlatform>Platform=x64</SetPlatform>
+      <SetConfiguration>Configuration=$(Configuration)</SetConfiguration>
+    </ProjectReference>
+  </ItemGroup>
+
+  <!--
+    Embed a copy kept under this project's obj folder. The native Rebuild deletes
+    x64\$(Configuration)\NetScanNative.dll while it is compiling. CSC then fails with
+    CS1566 if the EmbeddedResource still points at that path. The copy is taken only
+    after the project reference has finished building the DLL.
+  -->
+  <PropertyGroup>
+    <NetScanNativeDllPath>$(MSBuildThisFileDirectory)..\x64\$(Configuration)\NetScanNative.dll</NetScanNativeDllPath>
+    <NetScanNativeDllCopy>$(IntermediateOutputPath)NetScanNative.dll</NetScanNativeDllCopy>
+  </PropertyGroup>
+
+  <Target Name="EmbedNativeScannerDll" DependsOnTargets="ResolveProjectReferences" BeforeTargets="_GenerateCompileInputs" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="!Exists('$(NetScanNativeDllPath)')" Text="NetScanNative.dll was not found at $(NetScanNativeDllPath). The NetScanNative project did not produce it." />
+    <Copy SourceFiles="$(NetScanNativeDllPath)" DestinationFiles="$(NetScanNativeDllCopy)" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(NetScanNativeDllCopy)">
+        <LogicalName>NetScan.Native.NetScanNative.dll</LogicalName>
+        <ManifestResourceName>NetScan.Native.NetScanNative.dll</ManifestResourceName>
+        <Type>Non-Resx</Type>
+        <WithCulture>false</WithCulture>
+      </EmbeddedResource>
+    </ItemGroup>
+  </Target>
+
+  <!--
+    Reads BuildVersion.txt and stamps that version into this compile.
+    After CoreCompile succeeds, the patch in BuildVersion.txt increases by one (2.1.03 becomes 2.1.04).
+    Pass -p:IncrementVersionOnBuild=false to compile without advancing the file.
+    Design-time builds in Visual Studio do not advance the version.
+  -->
+  <Target Name="StampProductVersion" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)BumpVersion.ps1&quot; -VersionFile &quot;$(VersionFile)&quot; -VersionInfoFile &quot;$(IntermediateOutputPath)NetScan.VersionInfo.cs&quot; -Action Read" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)NetScan.VersionInfo.cs" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="IncrementProductVersion" AfterTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true' and '$(IncrementVersionOnBuild)' != 'false'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)BumpVersion.ps1&quot; -VersionFile &quot;$(VersionFile)&quot; -Action Bump" />
+  </Target>
+
+  <Target Name="CopyNativeScannerDll" AfterTargets="Build" Condition="Exists('$(NetScanNativeDllPath)')">
+    <Copy SourceFiles="$(NetScanNativeDllPath)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>

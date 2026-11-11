@@ -7,13 +7,17 @@
 #include "SnmpHelper.h"
 #include "UdpDiscoveryHelper.h"
 
+#include "NativeLogger.h"
+
 #include <WinSock2.h>
 #include <WS2tcpip.h>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -44,6 +48,22 @@ namespace
         int manufacturerRank = 0;
     };
 
+    // Shared by every probe thread for one host. The mutex covers asset field writes only.
+    // Network I/O stays outside the lock so the probes actually overlap.
+    // recursive because TrySetName appends a note while it already holds the lock.
+    struct ProbeGate
+    {
+        std::recursive_mutex mutex;
+        IdentityState state;
+    };
+
+    template <typename TFunc>
+    void WithGate(ProbeGate& gate, TFunc&& func)
+    {
+        std::lock_guard<std::recursive_mutex> lock(gate.mutex);
+        func();
+    }
+
     void SetText(char* destination, int destinationSize, const std::string& value)
     {
         if (destination == nullptr || destinationSize <= 0)
@@ -70,12 +90,14 @@ namespace
         return length;
     }
 
-    void AppendDiscoveryNote(NativeDiscoveredAsset& asset, const std::string& fragment)
+    void AppendDiscoveryNote(NativeDiscoveredAsset& asset, ProbeGate& gate, const std::string& fragment)
     {
         if (fragment.empty())
         {
             return;
         }
+
+        std::lock_guard<std::recursive_mutex> lock(gate.mutex);
 
         int currentLength = BufferLength(asset.discoveryNotes, static_cast<int>(sizeof(asset.discoveryNotes)));
         std::string current(asset.discoveryNotes, static_cast<size_t>(currentLength));
@@ -119,7 +141,7 @@ namespace
 
     void TrySetName(
         NativeDiscoveredAsset& asset,
-        IdentityState& state,
+        ProbeGate& gate,
         int rank,
         const std::string& name,
         const std::string& source)
@@ -130,21 +152,24 @@ namespace
             return;
         }
 
-        // Never overwrite a stronger name with a weaker one.
-        if (rank <= state.nameRank)
+        std::lock_guard<std::recursive_mutex> lock(gate.mutex);
+
+        // Never overwrite a stronger name with a weaker one. Rank, not finish order, decides the winner
+        // because these probes now return in whatever order the network answers.
+        if (rank <= gate.state.nameRank)
         {
-            AppendDiscoveryNote(asset, source + " also reported name: " + cleaned);
+            AppendDiscoveryNote(asset, gate, source + " also reported name: " + cleaned);
             return;
         }
 
-        state.nameRank = rank;
+        gate.state.nameRank = rank;
         SetText(asset.resolvedName, static_cast<int>(sizeof(asset.resolvedName)), cleaned);
         SetText(asset.nameSource, static_cast<int>(sizeof(asset.nameSource)), source);
     }
 
     void TrySetManufacturer(
         NativeDiscoveredAsset& asset,
-        IdentityState& state,
+        ProbeGate& gate,
         int rank,
         const std::string& manufacturer,
         const std::string& source)
@@ -155,12 +180,14 @@ namespace
             return;
         }
 
-        if (rank <= state.manufacturerRank)
+        std::lock_guard<std::recursive_mutex> lock(gate.mutex);
+
+        if (rank <= gate.state.manufacturerRank)
         {
             return;
         }
 
-        state.manufacturerRank = rank;
+        gate.state.manufacturerRank = rank;
         SetText(asset.manufacturer, static_cast<int>(sizeof(asset.manufacturer)), cleaned);
         SetText(asset.manufacturerSource, static_cast<int>(sizeof(asset.manufacturerSource)), source);
 
@@ -340,7 +367,7 @@ namespace
 
     // ---- Individual probes ----------------------------------------------------------------------
 
-    void RunSnmp(NativeDiscoveredAsset& asset, const NativeScanOptions& options, IdentityState& state)
+    void RunSnmp(NativeDiscoveredAsset& asset, const NativeScanOptions& options, ProbeGate& gate)
     {
         SnmpProbeResult snmp = SnmpHelper::ProbeSystemInfo(
             asset.ipAddressNbo,
@@ -352,47 +379,53 @@ namespace
             return;
         }
 
-        asset.isAlive = 1;
+        WithGate(gate, [&]() { asset.isAlive = 1; });
 
         if (!snmp.sysName.empty())
         {
-            TrySetName(asset, state, RankSnmpName, snmp.sysName, "SNMP sysName");
+            SetText(asset.snmpSysName, static_cast<int>(sizeof(asset.snmpSysName)), snmp.sysName);
+            TrySetName(asset, gate, RankSnmpName, snmp.sysName, "SNMP sysName");
         }
 
         if (!snmp.sysDescr.empty())
         {
-            AppendDiscoveryNote(asset, "SNMP sysDescr: " + snmp.sysDescr);
+            SetText(asset.snmpSysDescr, static_cast<int>(sizeof(asset.snmpSysDescr)), snmp.sysDescr);
+            AppendDiscoveryNote(asset, gate, "SNMP sysDescr: " + snmp.sysDescr);
 
             std::string vendor = DetectVendorKeyword(ToLower(snmp.sysDescr));
             if (!vendor.empty())
             {
-                TrySetManufacturer(asset, state, RankMfgSnmp, vendor, "SNMP sysDescr");
+                TrySetManufacturer(asset, gate, RankMfgSnmp, vendor, "SNMP sysDescr");
             }
 
             // sysDescr commonly carries OS / firmware version text.
-            if (asset.firmwareOrOs[0] == '\0')
+            WithGate(gate, [&]()
             {
-                SetText(asset.firmwareOrOs, static_cast<int>(sizeof(asset.firmwareOrOs)), snmp.sysDescr);
-            }
+                if (asset.firmwareOrOs[0] == '\0')
+                {
+                    SetText(asset.firmwareOrOs, static_cast<int>(sizeof(asset.firmwareOrOs)), snmp.sysDescr);
+                }
+            });
         }
 
         if (!snmp.sysObjectId.empty())
         {
-            AppendDiscoveryNote(asset, "SNMP sysObjectID: " + snmp.sysObjectId);
+            SetText(asset.snmpSysObjectId, static_cast<int>(sizeof(asset.snmpSysObjectId)), snmp.sysObjectId);
+            AppendDiscoveryNote(asset, gate, "SNMP sysObjectID: " + snmp.sysObjectId);
         }
 
         if (!snmp.sysLocation.empty())
         {
-            AppendDiscoveryNote(asset, "SNMP sysLocation: " + snmp.sysLocation);
+            AppendDiscoveryNote(asset, gate, "SNMP sysLocation: " + snmp.sysLocation);
         }
 
         if (!snmp.sysContact.empty())
         {
-            AppendDiscoveryNote(asset, "SNMP sysContact: " + snmp.sysContact);
+            AppendDiscoveryNote(asset, gate, "SNMP sysContact: " + snmp.sysContact);
         }
     }
 
-    void RunSsdp(NativeDiscoveredAsset& asset, const NativeScanOptions& options, IdentityState& state)
+    void RunSsdp(NativeDiscoveredAsset& asset, const NativeScanOptions& options, ProbeGate& gate)
     {
         std::string ipText = IpRangeHelper::ToString(asset.ipAddressNbo);
         std::string mSearch =
@@ -407,11 +440,11 @@ namespace
 
         if (!response.responded)
         {
-            AppendDiscoveryNote(asset, "SSDP no response (UDP 1900).");
+            AppendDiscoveryNote(asset, gate, "SSDP no response (UDP 1900).");
             return;
         }
 
-        asset.isAlive = 1;
+        WithGate(gate, [&]() { asset.isAlive = 1; });
         std::string text = UdpDiscoveryHelper::ResponseAsText(response);
 
         std::string server = ExtractHttpHeaderValue(text, "server:");
@@ -419,11 +452,11 @@ namespace
 
         if (!server.empty())
         {
-            AppendDiscoveryNote(asset, "SSDP SERVER: " + server);
+            AppendDiscoveryNote(asset, gate, "SSDP SERVER: " + server);
             std::string vendor = DetectVendorKeyword(ToLower(server));
             if (!vendor.empty())
             {
-                TrySetManufacturer(asset, state, RankMfgSsdp, vendor, "SSDP");
+                TrySetManufacturer(asset, gate, RankMfgSsdp, vendor, "SSDP");
             }
         }
 
@@ -432,7 +465,7 @@ namespace
             return;
         }
 
-        AppendDiscoveryNote(asset, "SSDP LOCATION: " + location);
+        AppendDiscoveryNote(asset, gate, "SSDP LOCATION: " + location);
 
         std::string host;
         int port = 80;
@@ -455,12 +488,12 @@ namespace
 
         if (!friendlyName.empty())
         {
-            TrySetName(asset, state, RankSsdp, friendlyName, "SSDP friendlyName");
+            TrySetName(asset, gate, RankSsdp, friendlyName, "SSDP friendlyName");
         }
 
         if (!manufacturer.empty())
         {
-            TrySetManufacturer(asset, state, RankMfgSsdp, manufacturer, "SSDP");
+            TrySetManufacturer(asset, gate, RankMfgSsdp, manufacturer, "SSDP");
         }
 
         std::string model = modelName;
@@ -469,13 +502,19 @@ namespace
             model = model.empty() ? modelNumber : model + " " + modelNumber;
         }
 
-        if (!model.empty() && asset.model[0] == '\0')
+        if (!model.empty())
         {
-            SetText(asset.model, static_cast<int>(sizeof(asset.model)), model);
+            WithGate(gate, [&]()
+            {
+                if (asset.model[0] == '\0')
+                {
+                    SetText(asset.model, static_cast<int>(sizeof(asset.model)), model);
+                }
+            });
         }
     }
 
-    void RunWsDiscovery(NativeDiscoveredAsset& asset, const NativeScanOptions& options, IdentityState& state)
+    void RunWsDiscovery(NativeDiscoveredAsset& asset, const NativeScanOptions& options, ProbeGate& gate)
     {
         std::string probe =
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
@@ -496,11 +535,11 @@ namespace
 
         if (!response.responded)
         {
-            AppendDiscoveryNote(asset, "WS-Discovery no response (UDP 3702).");
+            AppendDiscoveryNote(asset, gate, "WS-Discovery no response (UDP 3702).");
             return;
         }
 
-        asset.isAlive = 1;
+        WithGate(gate, [&]() { asset.isAlive = 1; });
         std::string xml = UdpDiscoveryHelper::ResponseAsText(response);
 
         std::string types = ExtractXmlValue(xml, "wsd:Types");
@@ -517,22 +556,22 @@ namespace
 
         if (!types.empty())
         {
-            AppendDiscoveryNote(asset, "WS-Discovery Types: " + types);
+            AppendDiscoveryNote(asset, gate, "WS-Discovery Types: " + types);
         }
 
         if (!scopes.empty())
         {
-            AppendDiscoveryNote(asset, "WS-Discovery Scopes: " + scopes);
+            AppendDiscoveryNote(asset, gate, "WS-Discovery Scopes: " + scopes);
         }
 
         std::string vendor = DetectVendorKeyword(ToLower(xml));
         if (!vendor.empty())
         {
-            TrySetManufacturer(asset, state, RankMfgWsd, vendor, "WS-Discovery");
+            TrySetManufacturer(asset, gate, RankMfgWsd, vendor, "WS-Discovery");
         }
     }
 
-    void RunHttp(NativeDiscoveredAsset& asset, const NativeScanOptions& options, IdentityState& state)
+    void RunHttp(NativeDiscoveredAsset& asset, const NativeScanOptions& options, ProbeGate& gate)
     {
         const int httpPorts[] = { 80, 8080, 8000, 8008 };
         for (int port : httpPorts)
@@ -555,29 +594,31 @@ namespace
 
             if (!http.serverHeader.empty())
             {
-                AppendDiscoveryNote(asset, "HTTP Server: " + http.serverHeader);
+                SetText(asset.httpServerHeader, static_cast<int>(sizeof(asset.httpServerHeader)), http.serverHeader);
+                AppendDiscoveryNote(asset, gate, "HTTP Server: " + http.serverHeader);
             }
 
             if (!http.wwwAuthenticate.empty())
             {
-                AppendDiscoveryNote(asset, "HTTP WWW-Authenticate: " + http.wwwAuthenticate);
+                AppendDiscoveryNote(asset, gate, "HTTP WWW-Authenticate: " + http.wwwAuthenticate);
             }
 
             if (!http.location.empty())
             {
-                AppendDiscoveryNote(asset, "HTTP Location: " + http.location);
+                AppendDiscoveryNote(asset, gate, "HTTP Location: " + http.location);
             }
 
             if (!http.title.empty())
             {
-                AppendDiscoveryNote(asset, "HTTP Title: " + http.title);
-                TrySetName(asset, state, RankHttpTitle, http.title, "HTTP Title");
+                SetText(asset.httpTitle, static_cast<int>(sizeof(asset.httpTitle)), http.title);
+                AppendDiscoveryNote(asset, gate, "HTTP Title: " + http.title);
+                TrySetName(asset, gate, RankHttpTitle, http.title, "HTTP Title");
             }
 
             std::string vendor = DetectVendorKeyword(combined);
             if (!vendor.empty())
             {
-                TrySetManufacturer(asset, state, RankMfgHttp, vendor, "HTTP Header");
+                TrySetManufacturer(asset, gate, RankMfgHttp, vendor, "HTTP Header");
             }
 
             // One useful HTTP port is enough for identity; avoid extra round trips.
@@ -585,7 +626,7 @@ namespace
         }
     }
 
-    void RunTls(NativeDiscoveredAsset& asset, const NativeScanOptions& options, IdentityState& state)
+    void RunTls(NativeDiscoveredAsset& asset, const NativeScanOptions& options, ProbeGate& gate)
     {
         const int tlsPorts[] = { 443, 8443 };
         for (int port : tlsPorts)
@@ -600,18 +641,18 @@ namespace
 
             if (!tls.responded)
             {
-                AppendDiscoveryNote(asset, "TLS certificate inspection deferred (port " + std::to_string(port) + " open).");
+                AppendDiscoveryNote(asset, gate, "TLS certificate inspection deferred (port " + std::to_string(port) + " open).");
                 continue;
             }
 
             if (!tls.commonName.empty())
             {
-                TrySetName(asset, state, RankTls, tls.commonName, "TLS Certificate");
+                TrySetName(asset, gate, RankTls, tls.commonName, "TLS Certificate");
             }
 
             if (!tls.subjectAltName.empty())
             {
-                AppendDiscoveryNote(asset, "TLS SAN: " + tls.subjectAltName);
+                AppendDiscoveryNote(asset, gate, "TLS SAN: " + tls.subjectAltName);
             }
         }
     }
@@ -619,97 +660,226 @@ namespace
 
 void DeepProbeEngine::ResolveDeviceIdentity(NativeDiscoveredAsset& asset, const NativeScanOptions& options)
 {
-    IdentityState state;
+    ProbeGate gate;
 
     // Seed the manufacturer rank from the ARP/OUI baseline the engine already set, so stronger
     // sources can override it but a weaker source never clears a good OUI match.
     if (asset.manufacturerSource[0] != '\0' && asset.manufacturer[0] != '\0')
     {
-        state.manufacturerRank = RankMfgMacOui;
+        gate.state.manufacturerRank = RankMfgMacOui;
     }
 
     // Seed the name rank from any name the engine already discovered (e.g. NetBIOS from a prior pass).
     if (asset.resolvedName[0] != '\0')
     {
-        state.nameRank = 1;
+        gate.state.nameRank = 1;
     }
 
-    // ---- Strong identity + UDP liveness probes (can mark silent ICMP-blocked hosts as online) ----
+    std::vector<std::thread> workers;
+
+    // Each probe blocks on its own socket timeout. Running them on separate threads makes the host
+    // pay the slowest timeout, not the sum. Workers are joined before this function returns, so the
+    // asset reference stays valid for the whole call.
+    auto launch = [&](auto&& probe)
+    {
+        workers.emplace_back([&asset, &gate, &options, probe]()
+        {
+            try
+            {
+                probe(asset, options, gate);
+            }
+            catch (const std::exception& ex)
+            {
+                NativeLogger::Error(std::string("Deep probe worker failed. ") + ex.what());
+            }
+            catch (...)
+            {
+                NativeLogger::Error("Deep probe worker failed with an unknown exception.");
+            }
+        });
+    };
+
+    auto joinWorkers = [&]()
+    {
+        for (std::thread& worker : workers)
+        {
+            if (worker.joinable())
+            {
+                worker.join();
+            }
+        }
+
+        workers.clear();
+    };
+
+    // UDP liveness probes can mark a silent, ICMP-blocked host as online. They do not need TCP results.
     if (options.useSnmp == 1)
     {
-        RunSnmp(asset, options, state);
+        launch([](NativeDiscoveredAsset& probeAsset, const NativeScanOptions& probeOptions, ProbeGate& probeGate)
+        {
+            RunSnmp(probeAsset, probeOptions, probeGate);
+        });
     }
 
     if (options.useSsdp == 1)
     {
-        RunSsdp(asset, options, state);
+        launch([](NativeDiscoveredAsset& probeAsset, const NativeScanOptions& probeOptions, ProbeGate& probeGate)
+        {
+            RunSsdp(probeAsset, probeOptions, probeGate);
+        });
     }
 
     if (options.useWsDiscovery == 1)
     {
-        RunWsDiscovery(asset, options, state);
+        launch([](NativeDiscoveredAsset& probeAsset, const NativeScanOptions& probeOptions, ProbeGate& probeGate)
+        {
+            RunWsDiscovery(probeAsset, probeOptions, probeGate);
+        });
     }
 
-    // ---- Name-focused probes (only meaningful for hosts that are actually online) ----------------
-    if (asset.isAlive == 1)
-    {
-        if (options.useReverseDns == 1)
-        {
-            char hostBuffer[256]{};
-            if (NameResolver::TryReverseDnsName(
-                    asset.ipAddressNbo, hostBuffer, sizeof(hostBuffer),
-                    asset.discoveryNotes, static_cast<int>(sizeof(asset.discoveryNotes))))
-            {
-                SetText(asset.hostName, static_cast<int>(sizeof(asset.hostName)), hostBuffer);
-                TrySetName(asset, state, RankReverseDns, hostBuffer, "Reverse DNS");
-            }
-        }
+    joinWorkers();
 
-        if (options.useNetBios == 1)
+    // Name probes are only useful once something has already shown the host is online.
+    if (asset.isAlive != 1)
+    {
+        return;
+    }
+
+    auto launchName = [&](auto&& probe)
+    {
+        workers.emplace_back([&asset, &gate, probe]()
+        {
+            try
+            {
+                probe(asset, gate);
+            }
+            catch (const std::exception& ex)
+            {
+                NativeLogger::Error(std::string("Name probe worker failed. ") + ex.what());
+            }
+            catch (...)
+            {
+                NativeLogger::Error("Name probe worker failed with an unknown exception.");
+            }
+        });
+    };
+
+    if (options.useReverseDns == 1)
+    {
+        launchName([](NativeDiscoveredAsset& probeAsset, ProbeGate& probeGate)
+        {
+            // Notes go to a private buffer. Several name probes run at once and must not share
+            // discoveryNotes until the locked append below.
+            char hostBuffer[256]{};
+            char localNotes[1024]{};
+            bool found = NameResolver::TryReverseDnsName(
+                probeAsset.ipAddressNbo, hostBuffer, sizeof(hostBuffer),
+                localNotes, static_cast<int>(sizeof(localNotes)));
+
+            if (localNotes[0] != '\0')
+            {
+                AppendDiscoveryNote(probeAsset, probeGate, localNotes);
+            }
+
+            if (found)
+            {
+                WithGate(probeGate, [&]()
+                {
+                    SetText(probeAsset.hostName, static_cast<int>(sizeof(probeAsset.hostName)), hostBuffer);
+                });
+                TrySetName(probeAsset, probeGate, RankReverseDns, hostBuffer, "Reverse DNS");
+            }
+        });
+    }
+
+    if (options.useNetBios == 1)
+    {
+        launchName([](NativeDiscoveredAsset& probeAsset, ProbeGate& probeGate)
         {
             char nbBuffer[256]{};
-            if (NameResolver::TryNetBiosNodeStatus(
-                    asset.ipAddressNbo, nbBuffer, sizeof(nbBuffer),
-                    asset.discoveryNotes, static_cast<int>(sizeof(asset.discoveryNotes))))
-            {
-                SetText(asset.netBiosName, static_cast<int>(sizeof(asset.netBiosName)), nbBuffer);
-                TrySetName(asset, state, RankNetBios, nbBuffer, "NetBIOS");
-            }
-        }
+            char localNotes[1024]{};
+            bool found = NameResolver::TryNetBiosNodeStatus(
+                probeAsset.ipAddressNbo, nbBuffer, sizeof(nbBuffer),
+                localNotes, static_cast<int>(sizeof(localNotes)));
 
-        if (options.useMdns == 1)
+            if (localNotes[0] != '\0')
+            {
+                AppendDiscoveryNote(probeAsset, probeGate, localNotes);
+            }
+
+            if (found)
+            {
+                WithGate(probeGate, [&]()
+                {
+                    SetText(probeAsset.netBiosName, static_cast<int>(sizeof(probeAsset.netBiosName)), nbBuffer);
+                });
+                TrySetName(probeAsset, probeGate, RankNetBios, nbBuffer, "NetBIOS");
+            }
+        });
+    }
+
+    if (options.useMdns == 1)
+    {
+        launchName([](NativeDiscoveredAsset& probeAsset, ProbeGate& probeGate)
         {
             char mdnsBuffer[256]{};
-            if (NameResolver::TryMdnsDiscovery(
-                    asset.ipAddressNbo, mdnsBuffer, sizeof(mdnsBuffer),
-                    asset.discoveryNotes, static_cast<int>(sizeof(asset.discoveryNotes))))
-            {
-                asset.isAlive = 1;
-                TrySetName(asset, state, RankMdns, mdnsBuffer, "mDNS");
-            }
-        }
+            char localNotes[1024]{};
+            bool found = NameResolver::TryMdnsDiscovery(
+                probeAsset.ipAddressNbo, mdnsBuffer, sizeof(mdnsBuffer),
+                localNotes, static_cast<int>(sizeof(localNotes)));
 
-        if (options.useLlmnR == 1)
+            if (localNotes[0] != '\0')
+            {
+                AppendDiscoveryNote(probeAsset, probeGate, localNotes);
+            }
+
+            if (found)
+            {
+                WithGate(probeGate, [&]() { probeAsset.isAlive = 1; });
+                TrySetName(probeAsset, probeGate, RankMdns, mdnsBuffer, "mDNS");
+            }
+        });
+    }
+
+    if (options.useLlmnR == 1)
+    {
+        launchName([](NativeDiscoveredAsset& probeAsset, ProbeGate& probeGate)
         {
             char llmnrBuffer[256]{};
-            if (NameResolver::TryLlmnRDiscovery(
-                    asset.ipAddressNbo, llmnrBuffer, sizeof(llmnrBuffer),
-                    asset.discoveryNotes, static_cast<int>(sizeof(asset.discoveryNotes))))
+            char localNotes[1024]{};
+            bool found = NameResolver::TryLlmnRDiscovery(
+                probeAsset.ipAddressNbo, llmnrBuffer, sizeof(llmnrBuffer),
+                localNotes, static_cast<int>(sizeof(localNotes)));
+
+            if (localNotes[0] != '\0')
             {
-                TrySetName(asset, state, RankLlmnr, llmnrBuffer, "LLMNR");
+                AppendDiscoveryNote(probeAsset, probeGate, localNotes);
             }
-        }
 
-        if (options.useHttpInspection == 1)
-        {
-            RunHttp(asset, options, state);
-        }
-
-        if (options.useTlsCertificateInspection == 1)
-        {
-            RunTls(asset, options, state);
-        }
+            if (found)
+            {
+                TrySetName(probeAsset, probeGate, RankLlmnr, llmnrBuffer, "LLMNR");
+            }
+        });
     }
+
+    if (options.useHttpInspection == 1)
+    {
+        launch([&](NativeDiscoveredAsset& probeAsset, const NativeScanOptions& probeOptions, ProbeGate& probeGate)
+        {
+            RunHttp(probeAsset, probeOptions, probeGate);
+        });
+    }
+
+    if (options.useTlsCertificateInspection == 1)
+    {
+        launch([&](NativeDiscoveredAsset& probeAsset, const NativeScanOptions& probeOptions, ProbeGate& probeGate)
+        {
+            RunTls(probeAsset, probeOptions, probeGate);
+        });
+    }
+
+    joinWorkers();
 }
 
 void DeepProbeEngine::ClassifyDeviceType(NativeDiscoveredAsset& asset)

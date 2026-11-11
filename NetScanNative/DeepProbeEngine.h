@@ -16,8 +16,11 @@
 class DeepProbeEngine
 {
 public:
-    // Runs the enabled probes and fills resolvedName/nameSource/manufacturer/manufacturerSource/
-    // model/firmwareOrOs/discoveryNotes. May also set isAlive if SNMP/SSDP/mDNS/WS-Discovery answer.
+    // Runs the enabled probes concurrently and fills resolvedName/nameSource/manufacturer/
+    // manufacturerSource/model/firmwareOrOs/discoveryNotes. Independent probes share one timeout
+    // window instead of running one after another. Rank still decides which name wins, so a slower
+    // stronger source (SNMP) replaces a faster weaker one (HTTP title). May also set isAlive if
+    // SNMP/SSDP/mDNS/WS-Discovery answer.
     static void ResolveDeviceIdentity(NativeDiscoveredAsset& asset, const NativeScanOptions& options);
 
     // Applies device-type heuristics from open ports, banners, and discovered identity text.

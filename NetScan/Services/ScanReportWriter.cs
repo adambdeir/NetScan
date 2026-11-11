@@ -38,7 +38,13 @@ public static class ScanReportWriter
                 "IPAddress,OnlineStatus,ArpStatus,IcmpStatus,MacAddress,Manufacturer,ManufacturerSource," +
                 "ResolvedName,NameSource,HostName,NetBIOSName,DeviceType,Vendor,Model,FirmwareOrOs," +
                 "Port22,Port25,Port53,Port80,Port135,Port139,Port443,Port445,Port554,Port8080,Port3389," +
-                "LastResponseTime,DiscoveryNotes,Notes");
+                "LastResponseTime,DiscoveryNotes,Notes,ScanId,ScanStartedAt,ScannerHostName,ScannerIPAddress," +
+                "SubnetCIDR,ProbeProfile,IcmpRoundTripMs,Ttl,OpenPortCount,ClosedPortCount,FilteredPortCount," +
+                "OpenPortsSummary,ServiceSummary,DetectionMethods,IdentityConfidence,ManufacturerConfidence," +
+                "DeviceTypeConfidence,HttpTitle,HttpServerHeader,SshBanner,SnmpSysName,SnmpSysDescr," +
+                "SnmpSysObjectId,RiskLevel,RiskScore,SecurityFindings,UsesInsecureHttp,HasRdpOpen,HasSmbOpen," +
+                "HasTelnetOpen,HasFtpOpen,HasSnmpOpen,HasUnknownOpenPorts,FirstSeen,LastSeen,SeenCount," +
+                "IsNewDevice,WasOnlineLastScan,StatusChanged");
 
             foreach (DeviceScanResult result in results)
             {
@@ -93,6 +99,45 @@ public static class ScanReportWriter
         fields.Add(result.LastResponseTime?.ToString("yyyy-MM-dd HH:mm:ss") ?? string.Empty);
         fields.Add(result.DiscoveryNotes);
         fields.Add(result.Notes);
+        fields.Add(result.ScanId);
+        fields.Add(result.ScanStartedAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? string.Empty);
+        fields.Add(result.ScannerHostName);
+        fields.Add(result.ScannerIPAddress);
+        fields.Add(result.SubnetCIDR);
+        fields.Add(result.ProbeProfile);
+        fields.Add(result.IcmpRoundTripMs?.ToString() ?? string.Empty);
+        fields.Add(result.Ttl?.ToString() ?? string.Empty);
+        fields.Add(result.OpenPortCount.ToString());
+        fields.Add(result.ClosedPortCount.ToString());
+        fields.Add(result.FilteredPortCount.ToString());
+        fields.Add(result.OpenPortsSummary);
+        fields.Add(result.ServiceSummary);
+        fields.Add(result.DetectionMethods);
+        fields.Add(result.IdentityConfidence);
+        fields.Add(result.ManufacturerConfidence);
+        fields.Add(result.DeviceTypeConfidence);
+        fields.Add(result.HttpTitle);
+        fields.Add(result.HttpServerHeader);
+        fields.Add(result.SshBanner);
+        fields.Add(result.SnmpSysName);
+        fields.Add(result.SnmpSysDescr);
+        fields.Add(result.SnmpSysObjectId);
+        fields.Add(result.RiskLevel);
+        fields.Add(result.RiskScore.ToString());
+        fields.Add(result.SecurityFindings);
+        fields.Add(result.UsesInsecureHttp.ToString());
+        fields.Add(result.HasRdpOpen.ToString());
+        fields.Add(result.HasSmbOpen.ToString());
+        fields.Add(result.HasTelnetOpen.ToString());
+        fields.Add(result.HasFtpOpen.ToString());
+        fields.Add(result.HasSnmpOpen.ToString());
+        fields.Add(result.HasUnknownOpenPorts.ToString());
+        fields.Add(result.FirstSeen?.ToString("yyyy-MM-dd HH:mm:ss") ?? string.Empty);
+        fields.Add(result.LastSeen?.ToString("yyyy-MM-dd HH:mm:ss") ?? string.Empty);
+        fields.Add(result.SeenCount.ToString());
+        fields.Add(result.IsNewDevice.ToString());
+        fields.Add(result.WasOnlineLastScan.ToString());
+        fields.Add(result.StatusChanged);
 
         return string.Join(",", fields.Select(EscapeCsvField));
     }

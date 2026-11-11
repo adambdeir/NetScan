@@ -1,5 +1,7 @@
 #include "UdpDiscoveryHelper.h"
 
+#include "ScanThrottle.h"
+
 #include <WinSock2.h>
 #include <WS2tcpip.h>
 
@@ -10,6 +12,10 @@ UdpProbeResponse UdpDiscoveryHelper::SendReceive(
     int timeoutMs)
 {
     UdpProbeResponse result;
+    if (!ScanThrottle::Instance().AcquireProbe(ipAddressNbo))
+    {
+        return result;
+    }
 
     SOCKET socketHandle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (socketHandle == INVALID_SOCKET)

@@ -15,7 +15,7 @@ public static class SubnetValidationHelper
     /// Maximum number of addresses a single scan may target. Mirrors the native IpRangeHelper cap so
     /// the operator gets a friendly message before the request ever reaches the native scanner.
     /// </summary>
-    public const long MaxHostAddresses = 70000;
+    public const long MaxHostAddresses = 1048576;
 
     #endregion
 
@@ -44,9 +44,9 @@ public static class SubnetValidationHelper
                 return SubnetValidationResult.Fail("Select a valid CIDR subnet mask.");
             }
 
-            if (cidr < 16 || cidr > 32)
+            if (cidr < 12 || cidr > 32)
             {
-                return SubnetValidationResult.Fail("CIDR prefix must be between /16 and /32.");
+                return SubnetValidationResult.Fail("CIDR prefix must be between /12 and /32.");
             }
 
             if (cidr <= 30)

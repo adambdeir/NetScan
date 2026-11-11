@@ -9,27 +9,89 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="ArpHelper.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="BannerGrabber.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="HostNameHelper.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="IcmpHelper.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="IpRangeHelper.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="NativeLogger.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="NetScanNative.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="ScannerEngine.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="SnmpHelper.h"><Filter>Header Files</Filter></ClInclude>
-    <ClInclude Include="TcpScanner.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="ArpHelper.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BannerGrabber.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="HostNameHelper.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="IcmpHelper.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="IpRangeHelper.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="NativeLogger.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="NetScanNative.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ScannerEngine.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SnmpHelper.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TcpScanner.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="DeepProbeEngine.h" />
+    <ClInclude Include="ManufacturerResolver.h" />
+    <ClInclude Include="NameResolver.h" />
+    <ClInclude Include="ScanThrottle.h" />
+    <ClInclude Include="ServiceFingerprinter.h" />
+    <ClInclude Include="SynScanner.h" />
+    <ClInclude Include="TargetPlanner.h" />
+    <ClInclude Include="ServiceProbeHelper.h" />
+    <ClInclude Include="UdpDiscoveryHelper.h" />
+    <ClInclude Include="stdafx.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="ArpHelper.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="BannerGrabber.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="HostNameHelper.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="IcmpHelper.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="IpRangeHelper.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="NativeLogger.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="NetScanNative.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="ScannerEngine.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="SnmpHelper.cpp"><Filter>Source Files</Filter></ClCompile>
-    <ClCompile Include="TcpScanner.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="ArpHelper.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BannerGrabber.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="HostNameHelper.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="IcmpHelper.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="IpRangeHelper.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="NativeLogger.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="NetScanNative.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ScannerEngine.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="SnmpHelper.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TcpScanner.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="DeepProbeEngine.cpp" />
+    <ClCompile Include="ManufacturerResolver.cpp" />
+    <ClCompile Include="NameResolver.cpp" />
+    <ClCompile Include="ScanThrottle.cpp" />
+    <ClCompile Include="ServiceFingerprinter.cpp" />
+    <ClCompile Include="SynScanner.cpp" />
+    <ClCompile Include="TargetPlanner.cpp" />
+    <ClCompile Include="ServiceProbeHelper.cpp" />
+    <ClCompile Include="UdpDiscoveryHelper.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="NetScanNative.pch" />
   </ItemGroup>
 </Project>

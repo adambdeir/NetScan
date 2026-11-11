@@ -7,14 +7,92 @@
 #include "ManufacturerResolver.h"
 #include "NameResolver.h"
 #include "NativeLogger.h"
+#include "ScanThrottle.h"
+#include "ServiceFingerprinter.h"
+#include "SynScanner.h"
+#include "TargetPlanner.h"
 #include "TcpScanner.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <iomanip>
 #include <mutex>
 #include <sstream>
 #include <thread>
+
+namespace
+{
+    std::string FormatDuration(int totalSeconds)
+    {
+        if (totalSeconds < 0)
+        {
+            return "n/a";
+        }
+
+        int hours = totalSeconds / 3600;
+        int minutes = (totalSeconds % 3600) / 60;
+        int seconds = totalSeconds % 60;
+        std::ostringstream stream;
+        if (hours > 0)
+        {
+            stream << hours << ":" << std::setw(2) << std::setfill('0') << minutes
+                   << ":" << std::setw(2) << std::setfill('0') << seconds;
+            return stream.str();
+        }
+
+        stream << std::setw(2) << std::setfill('0') << minutes
+               << ":" << std::setw(2) << std::setfill('0') << seconds;
+        return stream.str();
+    }
+
+    // True when the MAC is FF-FF-FF-FF-FF-FF, the address ARP reports for a subnet broadcast address.
+    bool IsBroadcastMac(const unsigned char* macAddress, int macLength)
+    {
+        if (macAddress == nullptr || macLength != 6)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < macLength; ++index)
+        {
+            if (macAddress[index] != 0xFF)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Adds one fragment to the asset's discovery notes, separated by " | ", truncating to the buffer.
+    void AppendDiscoveryNote(NativeDiscoveredAsset& asset, const std::string& fragment)
+    {
+        std::string current = asset.discoveryNotes;
+        std::string combined = current.empty() ? fragment : current + " | " + fragment;
+        size_t length = std::min(combined.size(), sizeof(asset.discoveryNotes) - 1);
+        std::memcpy(asset.discoveryNotes, combined.data(), length);
+        asset.discoveryNotes[length] = '\0';
+    }
+
+    struct HostSlot
+    {
+        bool held = false;
+
+        HostSlot()
+        {
+            held = ScanThrottle::Instance().AcquireHostSlot();
+        }
+
+        ~HostSlot()
+        {
+            if (held)
+            {
+                ScanThrottle::Instance().ReleaseHostSlot();
+            }
+        }
+    };
+}
 
 ScannerEngine::ScannerEngine(
     const NativeScanOptions& options,
@@ -30,51 +108,127 @@ ScannerEngine::ScannerEngine(
 
 int ScannerEngine::Run()
 {
-    ParsedIpRange range = IpRangeHelper::ParseTargets(options_.subnetCidr);
-    if (!range.isValid)
+    // Intervals only. Host addresses are computed from an index so a large range does not allocate
+    // one entry per IP. Visit order is a reversible permutation when randomization is on.
+    TargetPlan plan = TargetPlanner::Build(options_);
+    if (!plan.isValid)
     {
-        NativeLogger::Error(range.errorMessage);
+        NativeLogger::Error(plan.errorMessage);
         return -3;
     }
 
+    int inFlight = options_.maxInFlightHosts <= 0 ? 64 : std::max(1, std::min(options_.maxInFlightHosts, 256));
+    ScanThrottle::Instance().Configure(
+        options_.maxGlobalProbesPerSecond,
+        options_.maxPer24ProbesPerSecond,
+        inFlight,
+        &cancelRequested_);
+
+    struct ThrottleReset
+    {
+        ~ThrottleReset()
+        {
+            SynScanner::Shutdown();
+            ScanThrottle::Instance().Reset();
+        }
+    } throttleReset;
+
     std::ostringstream startMessage;
-    startMessage << "Native scan range parsed. Hosts=" << range.hostAddressesNbo.size()
-                 << ", DeepProbe=" << (options_.useDeepProbe == 1 ? "On" : "Off");
+    startMessage << "Native scan planned. Hosts=" << plan.hostCount
+                 << ", ThisShard=" << plan.shardHostCount
+                 << ", Shard=" << (plan.shardIndex + 1) << "/" << plan.shardCount
+                 << ", Randomize=" << (plan.randomize ? "On" : "Off")
+                 << ", Seed=" << plan.seedUsed
+                 << ", DeepProbe=" << (options_.useDeepProbe == 1 ? "On" : "Off")
+                 << ", Syn=" << (options_.useSynScan == 1 ? "On" : "Off");
     NativeLogger::Info(startMessage.str());
     ReportProgress(0, "Native scanner initialized.");
 
-    std::atomic<size_t> nextIndex{ 0 };
-    std::atomic<size_t> completed{ 0 };
-    std::atomic<size_t> reported{ 0 };
-    size_t hostCount = range.hostAddressesNbo.size();
+    std::atomic<uint64_t> nextStep{ 0 };
+    std::atomic<uint64_t> completed{ 0 };
+    std::atomic<uint64_t> reported{ 0 };
+    std::atomic<long long> lastReportMs{ 0 };
+    const uint64_t stepCount = plan.hostCount;
+    const uint64_t plannedHosts = plan.shardHostCount;
+    const auto started = std::chrono::steady_clock::now();
+
+    auto reportThroughput = [&](bool force)
+    {
+        long long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        long long previous = lastReportMs.load();
+        if (!force && nowMs - previous < 250)
+        {
+            return;
+        }
+
+        lastReportMs.store(nowMs);
+        uint64_t done = completed.load();
+        double elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        if (elapsedSeconds < 0.001)
+        {
+            elapsedSeconds = 0.001;
+        }
+
+        double hostsPerSecond = static_cast<double>(done) / elapsedSeconds;
+        double probesPerSecond = static_cast<double>(ScanThrottle::Instance().ProbeCount()) / elapsedSeconds;
+        int percent = plannedHosts == 0 ? 100 : static_cast<int>((done * 100) / plannedHosts);
+        int etaSeconds = hostsPerSecond > 0.1
+            ? static_cast<int>((static_cast<double>(plannedHosts - std::min(done, plannedHosts))) / hostsPerSecond)
+            : -1;
+
+        std::ostringstream message;
+        message << "Progress " << percent << "%"
+                << " | hosts " << done << "/" << plannedHosts
+                << " | " << std::fixed << std::setprecision(1) << hostsPerSecond << " hosts/s"
+                << " | " << std::setprecision(0) << probesPerSecond << " probes/s"
+                << " | cap " << ScanThrottle::Instance().CurrentGlobalRate() << "/s"
+                << " | ETA " << FormatDuration(etaSeconds)
+                << " | shard " << (plan.shardIndex + 1) << "/" << plan.shardCount;
+        ReportProgress(percent, message.str());
+    };
+
     int requestedWorkers = options_.maxWorkerThreads <= 0 ? 16 : options_.maxWorkerThreads;
-    size_t workerLimit = static_cast<size_t>(std::max(1, std::min(requestedWorkers, 128)));
-    size_t workerCount = std::min(workerLimit, hostCount);
+    size_t workerLimit = static_cast<size_t>(std::max(1, std::min(requestedWorkers, 256)));
+    size_t workerCount = std::min(workerLimit, static_cast<size_t>(std::min<uint64_t>(plannedHosts, static_cast<uint64_t>(inFlight))));
+    if (workerCount == 0)
+    {
+        workerCount = 1;
+    }
 
     std::mutex callbackMutex;
     std::vector<std::thread> workers;
-
     for (size_t workerIndex = 0; workerIndex < workerCount; ++workerIndex)
     {
         workers.emplace_back([&]()
         {
             while (!cancelRequested_)
             {
-                size_t index = nextIndex.fetch_add(1);
-                if (index >= hostCount)
+                uint64_t step = nextStep.fetch_add(1);
+                if (step >= stepCount)
                 {
                     break;
                 }
 
-                uint32_t ipAddressNbo = range.hostAddressesNbo[index];
+                uint64_t denseIndex = plan.VisitIndex(step);
+                uint32_t ipAddressNbo = plan.IpAt(denseIndex);
+                uint32_t hostOrder = ntohl(ipAddressNbo);
+                if (!plan.InShard(hostOrder))
+                {
+                    continue;
+                }
+
+                HostSlot slot;
+                if (!slot.held)
+                {
+                    break;
+                }
+
                 NativeDiscoveredAsset asset{};
                 ScanHost(ipAddressNbo, asset);
 
-                // The callback is synchronous: the stack struct stays valid until the delegate
-                // returns, and C# immediately copies it with Marshal.PtrToStructure. Every scanned
-                // host is reported so the operator sees the full authorized range and can tell
-                // Online, No Response, Filtered, and TimedOut apart. One slow host never blocks the
-                // whole scan because each worker advances independently through the index queue.
+                // The callback is synchronous. C# copies the struct before the callback returns.
+                // Every in-shard host is reported so Online and No Response stay distinguishable.
                 if (assetCallback_ != nullptr)
                 {
                     std::lock_guard<std::mutex> lock(callbackMutex);
@@ -82,9 +236,8 @@ int ScannerEngine::Run()
                     reported.fetch_add(1);
                 }
 
-                size_t done = completed.fetch_add(1) + 1;
-                int percent = static_cast<int>((done * 100) / hostCount);
-                ReportProgress(percent, "Scanned " + IpRangeHelper::ToString(ipAddressNbo));
+                completed.fetch_add(1);
+                reportThroughput(false);
             }
         });
     }
@@ -97,6 +250,8 @@ int ScannerEngine::Run()
         }
     }
 
+    reportThroughput(true);
+
     if (cancelRequested_)
     {
         NativeLogger::Warning("Native scan cancelled.");
@@ -105,9 +260,10 @@ int ScannerEngine::Run()
 
     std::ostringstream completeMessage;
     completeMessage << "Native scan completed. HostsScanned=" << completed.load()
-                    << ", AssetsReported=" << reported.load();
+                    << ", AssetsReported=" << reported.load()
+                    << ", Probes=" << ScanThrottle::Instance().ProbeCount();
     NativeLogger::Info(completeMessage.str());
-    ReportProgress(100, "Native scan completed.");
+    ReportProgress(100, "Native scan completed. " + completeMessage.str());
     return 0;
 }
 
@@ -122,10 +278,83 @@ void ScannerEngine::ScanHost(uint32_t ipAddressNbo, NativeDiscoveredAsset& asset
     SetText(asset.manufacturer, sizeof(asset.manufacturer), "Unknown Manufacturer");
     SetText(asset.deviceType, sizeof(asset.deviceType), "Unknown");
 
-    // Step a: ARP discovery (local Layer-2 segment only). Provides the MAC and OUI manufacturer.
+    // ARP, ICMP, and the TCP connect sweep all block on network timeouts. They do not depend on
+    // each other, so they run together and the host waits for the slowest one. Probe threads write
+    // local results only; this thread copies them onto the asset after the join so the fields are
+    // not shared across threads.
+    ArpResult arp{};
+    IcmpProbeResult icmp{};
+    std::thread arpThread;
+    std::thread icmpThread;
+    bool arpStarted = false;
+    bool icmpStarted = false;
+
     if (options_.includeArp == 1 && !cancelRequested_)
     {
-        ArpResult arp = ArpHelper::Probe(ipAddressNbo);
+        arpStarted = true;
+        arpThread = std::thread([ipAddressNbo, &arp]()
+        {
+            try
+            {
+                arp = ArpHelper::Probe(ipAddressNbo);
+            }
+            catch (const std::exception& ex)
+            {
+                NativeLogger::Error(std::string("ARP probe failed. ") + ex.what());
+            }
+            catch (...)
+            {
+                NativeLogger::Error("ARP probe failed with an unknown exception.");
+            }
+        });
+    }
+
+    if (options_.includeIcmp == 1 && !cancelRequested_)
+    {
+        icmpStarted = true;
+        int icmpTimeoutMs = std::max(100, options_.icmpTimeoutMs);
+        icmpThread = std::thread([ipAddressNbo, icmpTimeoutMs, &icmp]()
+        {
+            try
+            {
+                icmp = IcmpHelper::Probe(ipAddressNbo, icmpTimeoutMs);
+            }
+            catch (const std::exception& ex)
+            {
+                NativeLogger::Error(std::string("ICMP probe failed. ") + ex.what());
+            }
+            catch (...)
+            {
+                NativeLogger::Error("ICMP probe failed with an unknown exception.");
+            }
+        });
+    }
+
+    if (options_.includeTcp == 1 && !cancelRequested_)
+    {
+        PopulateTcpResults(ipAddressNbo, asset);
+    }
+
+    if (arpThread.joinable())
+    {
+        arpThread.join();
+    }
+
+    if (icmpThread.joinable())
+    {
+        icmpThread.join();
+    }
+
+    // ARP for a subnet's broadcast address "succeeds" with FF-FF-FF-FF-FF-FF. That is not a device,
+    // so it is treated the same as no ARP reply.
+    if (arpStarted && arp.succeeded && IsBroadcastMac(arp.macAddress, arp.macLength))
+    {
+        arp.succeeded = false;
+        AppendDiscoveryNote(asset, "ARP returned the broadcast MAC FF-FF-FF-FF-FF-FF; this is a broadcast address, not a device");
+    }
+
+    if (arpStarted)
+    {
         if (arp.succeeded)
         {
             asset.isAlive = 1;
@@ -141,26 +370,21 @@ void ScannerEngine::ScanHost(uint32_t ipAddressNbo, NativeDiscoveredAsset& asset
         }
     }
 
-    // Step b: ICMP discovery. ICMP is frequently blocked by Windows Firewall, so a no-response here
-    // never excludes the host; ARP/TCP/UDP discovery still decides aliveness.
-    if (options_.includeIcmp == 1 && !cancelRequested_)
+    // ICMP is frequently blocked by Windows Firewall, so a no-response here never excludes the host.
+    // ARP, TCP, and the UDP discovery probes still decide aliveness.
+    if (icmpStarted)
     {
-        IcmpProbeResult icmp = IcmpHelper::Probe(ipAddressNbo, std::max(100, options_.icmpTimeoutMs));
         if (icmp.succeeded)
         {
             asset.isAlive = 1;
             asset.icmpStatus = HOST_STATUS_ALIVE;
+            asset.icmpRoundTripMs = static_cast<int>(icmp.roundTripTimeMs);
+            asset.ttl = static_cast<int>(icmp.ttl);
         }
         else
         {
             asset.icmpStatus = HOST_STATUS_NO_RESPONSE;
         }
-    }
-
-    // Step c: bounded TCP port scan over the requested authorized ports.
-    if (options_.includeTcp == 1 && !cancelRequested_)
-    {
-        PopulateTcpResults(ipAddressNbo, asset);
     }
 
     // Step d: Deep Probe enrichment. The UDP discovery probes (SNMP/SSDP/WS-Discovery/mDNS) can also
@@ -190,6 +414,7 @@ void ScannerEngine::ScanHost(uint32_t ipAddressNbo, NativeDiscoveredAsset& asset
     }
 
     DeepProbeEngine::ClassifyDeviceType(asset);
+    ServiceFingerprinter::Apply(asset);
     ApplyStatusTexts(asset, options_);
     SetText(asset.notes, sizeof(asset.notes), BuildNotes(asset));
 
@@ -202,25 +427,75 @@ void ScannerEngine::ScanHost(uint32_t ipAddressNbo, NativeDiscoveredAsset& asset
 void ScannerEngine::PopulateTcpResults(uint32_t ipAddressNbo, NativeDiscoveredAsset& asset)
 {
     std::vector<int> ports = BuildPorts(options_);
-    int storedCount = 0;
-
-    for (int port : ports)
+    // NativeDiscoveredAsset::ports holds 16 results. Extra requested ports are not probed.
+    if (ports.size() > 16)
     {
-        if (cancelRequested_ || storedCount >= 16)
+        ports.resize(16);
+    }
+
+    const int timeoutMs = std::max(100, options_.tcpTimeoutMs);
+    const int retries = std::max(0, options_.connectRetries);
+    std::vector<NativePortResult> results;
+    bool usedSyn = false;
+    if (options_.useSynScan == 1)
+    {
+        SynScanOutcome synOutcome = SynScanner::ScanPorts(ipAddressNbo, ports, timeoutMs, retries, &cancelRequested_);
+        if (synOutcome.available)
+        {
+            results = std::move(synOutcome.results);
+            usedSyn = true;
+        }
+    }
+
+    if (!usedSyn)
+    {
+        results = TcpScanner::ScanPorts(
+            ipAddressNbo,
+            ports,
+            timeoutMs,
+            options_.includeBanners == 1,
+            &cancelRequested_,
+            retries);
+    }
+
+    auto appendDiscovery = [&asset](const std::string& fragment)
+    {
+        if (fragment.empty())
+        {
+            return;
+        }
+
+        std::string current = asset.discoveryNotes;
+        std::string combined = current.empty() ? fragment : current + " | " + fragment;
+        SetText(asset.discoveryNotes, sizeof(asset.discoveryNotes), combined);
+    };
+
+    if (usedSyn)
+    {
+        appendDiscovery("TCP method: raw SYN");
+    }
+    else if (options_.useSynScan == 1)
+    {
+        appendDiscovery("TCP method: connect (raw SYN unavailable)");
+    }
+
+    int storedCount = 0;
+    for (const NativePortResult& portResult : results)
+    {
+        if (storedCount >= 16)
         {
             break;
         }
-
-        NativePortResult portResult = TcpScanner::ScanPort(
-            ipAddressNbo,
-            port,
-            std::max(100, options_.tcpTimeoutMs),
-            options_.includeBanners == 1);
 
         // A response (open or refused/closed) proves the host exists. Filtered/TimedOut do not.
         if (portResult.state == PORT_STATE_OPEN || portResult.state == PORT_STATE_CLOSED)
         {
             asset.isAlive = 1;
+        }
+
+        if (portResult.port == 22 && portResult.banner[0] != '\0')
+        {
+            SetText(asset.sshBanner, sizeof(asset.sshBanner), portResult.banner);
         }
 
         asset.ports[storedCount++] = portResult;

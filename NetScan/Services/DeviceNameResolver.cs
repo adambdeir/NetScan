@@ -101,11 +101,15 @@ public sealed class DeviceNameResolver
             Task<IPHostEntry> lookupTask = Dns.GetHostEntryAsync(ipAddress);
             Task completed = await Task.WhenAny(lookupTask, Task.Delay(ReverseDnsTimeoutMs, cancellationToken));
 
-            if (completed == lookupTask && lookupTask.Status == TaskStatus.RanToCompletion)
+            if (completed != lookupTask)
             {
-                string hostName = lookupTask.Result.HostName;
-                return string.IsNullOrWhiteSpace(hostName) ? null : hostName.Trim();
+                _ = ObserveLateDnsFailureAsync(lookupTask);
+                return null;
             }
+
+            IPHostEntry hostEntry = await lookupTask;
+            string hostName = hostEntry.HostName;
+            return string.IsNullOrWhiteSpace(hostName) ? null : hostName.Trim();
         }
         catch (OperationCanceledException)
         {
@@ -117,6 +121,23 @@ public sealed class DeviceNameResolver
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Observes a DNS lookup that completed after NetScan's timeout window.
+    /// This prevents late resolver failures from becoming unobserved task exceptions on the finalizer
+    /// thread while still letting scan enrichment move on quickly.
+    /// </summary>
+    private static async Task ObserveLateDnsFailureAsync(Task<IPHostEntry> lookupTask)
+    {
+        try
+        {
+            await lookupTask;
+        }
+        catch
+        {
+            // Late DNS failure is already represented as "no name resolved".
+        }
     }
 
     /// <summary>

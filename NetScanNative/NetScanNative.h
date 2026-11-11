@@ -62,6 +62,20 @@ struct NativeScanOptions
     int udpDiscoveryTimeoutMs;
 
     char snmpCommunity[64];
+
+    // Scan-engine controls. Appended at the end so the earlier fields stay in the same order.
+    int maxGlobalProbesPerSecond;
+    int maxPer24ProbesPerSecond;
+    int maxInFlightHosts;
+    int connectRetries;
+    int randomizeOrder;
+    int randomSeed;
+    int shardCount;
+    int shardIndex;
+    int useSynScan;
+
+    char additionalTargets[512];
+    char exclusions[512];
 };
 
 struct NativePortResult
@@ -113,6 +127,15 @@ struct NativeDiscoveredAsset
     char lastResponseUtc[32];
     char notes[512];
     char discoveryNotes[1024];
+
+    int icmpRoundTripMs;
+    int ttl;
+    char httpTitle[256];
+    char httpServerHeader[256];
+    char sshBanner[256];
+    char snmpSysName[256];
+    char snmpSysDescr[512];
+    char snmpSysObjectId[128];
 };
 
 #pragma pack(pop)

@@ -1,6 +1,7 @@
 #include "ServiceProbeHelper.h"
 
 #include "IpRangeHelper.h"
+#include "ScanThrottle.h"
 
 #include <WinSock2.h>
 #include <WS2tcpip.h>
@@ -34,6 +35,11 @@ namespace
     // Connects with a bounded timeout using a non-blocking socket, then switches back to blocking.
     SOCKET ConnectWithTimeout(uint32_t ipAddressNbo, int port, int timeoutMs)
     {
+        if (!ScanThrottle::Instance().AcquireProbe(ipAddressNbo))
+        {
+            return INVALID_SOCKET;
+        }
+
         SOCKET socketHandle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (socketHandle == INVALID_SOCKET)
         {

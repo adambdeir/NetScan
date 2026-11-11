@@ -53,4 +53,21 @@ public sealed class ScanRequest
     public string SnmpCommunity { get; set; } = "public";
 
     #endregion
+
+    #region Engine Options
+
+    // Pacing and target-selection controls. Defaults keep a local /24 moving while capping bursts.
+    public int MaxGlobalProbesPerSecond { get; set; } = 4000;
+    public int MaxPer24ProbesPerSecond { get; set; } = 800;
+    public int MaxInFlightHosts { get; set; } = 64;
+    public int ConnectRetries { get; set; } = 1;
+    public bool RandomizeOrder { get; set; } = true;
+    public int RandomSeed { get; set; }
+    public int ShardCount { get; set; } = 1;
+    public int ShardIndex { get; set; }
+    public bool UseSynScan { get; set; }
+    public string AdditionalTargets { get; set; } = string.Empty;
+    public string Exclusions { get; set; } = string.Empty;
+
+    #endregion
 }

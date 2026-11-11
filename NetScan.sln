@@ -4,6 +4,9 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "NetScan", "NetScan\NetScan.csproj", "{656F2397-9FEB-48F0-9B9C-4FD6ACFD0F8B}"
+	ProjectSection(ProjectDependencies) = postProject
+		{B35B4D54-8DD4-4E72-8B75-63D2E34901C9} = {B35B4D54-8DD4-4E72-8B75-63D2E34901C9}
+	EndProjectSection
 EndProject
 Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "NetScanNative", "NetScanNative\NetScanNative.vcxproj", "{B35B4D54-8DD4-4E72-8B75-63D2E34901C9}"
 EndProject

@@ -15,6 +15,19 @@ internal static class NativeScannerInterop
 
     #endregion
 
+    #region Constructors
+
+    /// <summary>
+    /// Registers the single-file DLL loader before any P/Invoke into NetScanNative.dll.
+    /// The static constructor runs on first use, which is earlier than the first native call.
+    /// </summary>
+    static NativeScannerInterop()
+    {
+        BundledFilesInstaller.RegisterNativeLibrary();
+    }
+
+    #endregion
+
     #region Native Enums
 
     internal enum NativePortState
@@ -82,6 +95,23 @@ internal static class NativeScannerInterop
 
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
         public string SnmpCommunity;
+
+        // Appended in the same order as NativeScanOptions in NetScanNative.h.
+        public int MaxGlobalProbesPerSecond;
+        public int MaxPer24ProbesPerSecond;
+        public int MaxInFlightHosts;
+        public int ConnectRetries;
+        public int RandomizeOrder;
+        public int RandomSeed;
+        public int ShardCount;
+        public int ShardIndex;
+        public int UseSynScan;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 512)]
+        public string AdditionalTargets;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 512)]
+        public string Exclusions;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi, Pack = 1)]
@@ -167,6 +197,27 @@ internal static class NativeScannerInterop
 
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 1024)]
         public string DiscoveryNotes;
+
+        public int IcmpRoundTripMs;
+        public int Ttl;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string HttpTitle;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string HttpServerHeader;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string SshBanner;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string SnmpSysName;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 512)]
+        public string SnmpSysDescr;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string SnmpSysObjectId;
     }
 
     #endregion

@@ -64,10 +64,10 @@ ParsedIpRange IpRangeHelper::ParseTargets(const std::string& targetSpec)
             }
 
             uint64_t count = static_cast<uint64_t>(endHostOrder) - startHostOrder + 1;
-            if (count > MaxHostAddresses)
+            if (count > IpRangeHelper::MaxHostAddresses)
             {
                 result.errorMessage = "IP range is too large. The scanner allows up to " +
-                    std::to_string(MaxHostAddresses) + " addresses per scan.";
+                    std::to_string(IpRangeHelper::MaxHostAddresses) + " addresses per scan.";
                 return result;
             }
 
@@ -99,8 +99,8 @@ ParsedIpRange IpRangeHelper::ParseTargets(const std::string& targetSpec)
         std::string ipText = Trim(spec.substr(0, slashIndex));
         int cidr = std::stoi(spec.substr(slashIndex + 1));
 
-        // Supports /16 through /32 authorized scopes, bounded by MaxHostAddresses below.
-        if (cidr < 16 || cidr > 32)
+        // /12 through /32. Larger prefixes are rejected by MaxHostAddresses (a /12 is about 1M hosts).
+        if (cidr < 12 || cidr > 32)
         {
             result.errorMessage = "CIDR prefix must be between /16 and /32.";
             return result;
@@ -132,7 +132,7 @@ ParsedIpRange IpRangeHelper::ParseTargets(const std::string& targetSpec)
             uint32_t broadcastHostOrder = networkHostOrder | ~maskHostOrder;
 
             uint64_t usableCount = static_cast<uint64_t>(broadcastHostOrder) - networkHostOrder - 1;
-            if (usableCount > MaxHostAddresses)
+            if (usableCount > IpRangeHelper::MaxHostAddresses)
             {
                 result.errorMessage = "CIDR range is too large. The scanner allows up to " +
                     std::to_string(MaxHostAddresses) + " addresses per scan.";
@@ -180,4 +180,91 @@ std::string IpRangeHelper::ToString(uint32_t ipAddressNbo)
 uint32_t IpRangeHelper::HostOrderToNetworkOrder(uint32_t ipAddressHostOrder)
 {
     return htonl(ipAddressHostOrder);
+}
+
+bool IpRangeHelper::TryParseHostInterval(
+    const std::string& token,
+    bool skipNetworkAndBroadcast,
+    HostInterval& interval,
+    std::string& errorMessage)
+{
+    try
+    {
+        std::string spec = Trim(token);
+        if (spec.empty())
+        {
+            errorMessage = "Target token was empty.";
+            return false;
+        }
+
+        size_t dashIndex = spec.find('-');
+        if (dashIndex != std::string::npos)
+        {
+            uint32_t startHostOrder = 0;
+            uint32_t endHostOrder = 0;
+            if (!TryParseIpv4HostOrder(Trim(spec.substr(0, dashIndex)), startHostOrder) ||
+                !TryParseIpv4HostOrder(Trim(spec.substr(dashIndex + 1)), endHostOrder))
+            {
+                errorMessage = "IP range must be formatted as startIP-endIP.";
+                return false;
+            }
+
+            if (startHostOrder > endHostOrder)
+            {
+                errorMessage = "IP range start address must be less than or equal to the end address.";
+                return false;
+            }
+
+            interval.firstHostOrder = startHostOrder;
+            interval.lastHostOrder = endHostOrder;
+            return true;
+        }
+
+        size_t slashIndex = spec.find('/');
+        std::string ipText = slashIndex == std::string::npos ? spec : Trim(spec.substr(0, slashIndex));
+        int cidr = 32;
+        if (slashIndex != std::string::npos)
+        {
+            cidr = std::stoi(Trim(spec.substr(slashIndex + 1)));
+        }
+
+        if (cidr < 0 || cidr > 32)
+        {
+            errorMessage = "CIDR prefix must be between /0 and /32.";
+            return false;
+        }
+
+        uint32_t ipHostOrder = 0;
+        if (!TryParseIpv4HostOrder(ipText, ipHostOrder))
+        {
+            errorMessage = "IPv4 address could not be parsed: " + ipText;
+            return false;
+        }
+
+        uint32_t maskHostOrder = cidr == 0 ? 0u : (0xFFFFFFFFu << (32 - cidr));
+        uint32_t networkHostOrder = ipHostOrder & maskHostOrder;
+        uint32_t broadcastHostOrder = networkHostOrder | ~maskHostOrder;
+
+        if (skipNetworkAndBroadcast && cidr < 31)
+        {
+            if (broadcastHostOrder <= networkHostOrder + 1)
+            {
+                errorMessage = "CIDR did not contain a usable host address.";
+                return false;
+            }
+
+            interval.firstHostOrder = networkHostOrder + 1;
+            interval.lastHostOrder = broadcastHostOrder - 1;
+            return true;
+        }
+
+        interval.firstHostOrder = networkHostOrder;
+        interval.lastHostOrder = broadcastHostOrder;
+        return true;
+    }
+    catch (const std::exception& ex)
+    {
+        errorMessage = std::string("Target token could not be parsed: ") + ex.what();
+        return false;
+    }
 }

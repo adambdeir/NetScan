@@ -14,6 +14,55 @@ public static class AppLogger
     public const string BaseFolder = @"C:\Temp\NetScan";
     public const string LogFilePath = @"C:\Temp\NetScan\NetScan.log";
 
+    // Scanner threads and the UI thread write at the same time. One lock keeps their lines from
+    // colliding, and keeps a save or clear from running in the middle of a write.
+    private static readonly object LogFileLock = new();
+
+    #endregion
+
+    #region Public Log File Maintenance
+
+    /// <summary>
+    /// Returns the current size of the log file in bytes, or 0 when the file does not exist yet.
+    /// </summary>
+    public static long GetLogFileSize()
+    {
+        try
+        {
+            FileInfo logFile = new FileInfo(LogFilePath);
+            return logFile.Exists ? logFile.Length : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Copies the whole log file to the destination the user picked. The original is left untouched.
+    /// Exceptions reach the caller so the user can be told the copy failed.
+    /// </summary>
+    public static void SaveCopyOfLog(string destinationPath)
+    {
+        lock (LogFileLock)
+        {
+            File.Copy(LogFilePath, destinationPath, overwrite: true);
+        }
+    }
+
+    /// <summary>
+    /// Empties the log file so logging starts fresh. Only call this after the user has chosen it.
+    /// Exceptions reach the caller so the user can be told the clear failed.
+    /// </summary>
+    public static void ClearLog()
+    {
+        lock (LogFileLock)
+        {
+            Directory.CreateDirectory(BaseFolder);
+            File.WriteAllText(LogFilePath, string.Empty);
+        }
+    }
+
     #endregion
 
     #region Public Logging Methods
@@ -68,7 +117,10 @@ public static class AppLogger
                 AppendException(builder, ex, 0);
             }
 
-            File.AppendAllText(LogFilePath, builder.ToString());
+            lock (LogFileLock)
+            {
+                File.AppendAllText(LogFilePath, builder.ToString());
+            }
         }
         catch
         {

@@ -11,12 +11,19 @@ struct ParsedIpRange
     std::vector<uint32_t> hostAddressesNbo;
 };
 
+// Inclusive host-order span. The planner stores these intervals instead of expanding every address.
+struct HostInterval
+{
+    uint32_t firstHostOrder = 0;
+    uint32_t lastHostOrder = 0;
+};
+
 class IpRangeHelper
 {
 public:
-    // Maximum number of host addresses a single scan may enumerate. This bounds memory and runtime
-    // for large authorized ranges (a /16 is 65,534 usable hosts) and prevents accidental huge sweeps.
-    static constexpr size_t MaxHostAddresses = 70000;
+    // Safety cap for one scan. Constant-memory generation makes a /12 practical; larger scopes are
+    // rejected so an accidental huge target cannot run for days.
+    static constexpr uint64_t MaxHostAddresses = 1048576;
 
     // Parses either an "IPv4/prefix" CIDR (e.g. 192.168.0.0/24) or an inclusive "startIP-endIP"
     // range (e.g. 172.16.1.0-172.16.11.255). The chosen format is auto-detected by the '-' separator.
@@ -27,4 +34,13 @@ public:
 
     static std::string ToString(uint32_t ipAddressNbo);
     static uint32_t HostOrderToNetworkOrder(uint32_t ipAddressHostOrder);
+
+    // Parses one token: "IPv4", "IPv4/prefix", or "startIP-endIP".
+    // skipNetworkAndBroadcast applies only to CIDR prefixes below /31 (scan includes).
+    // Exclusions pass false so a /24 exclusion removes .0 and .255 as well.
+    static bool TryParseHostInterval(
+        const std::string& token,
+        bool skipNetworkAndBroadcast,
+        HostInterval& interval,
+        std::string& errorMessage);
 };

@@ -153,6 +153,26 @@ public sealed class MockNetworkScanner : INetworkScanner
             DeviceType = deviceType,
             PortStates = portStates,
             LastResponseTime = online ? DateTime.Now : null,
+            IcmpRoundTripMs = online ? 4 + stateOffset : null,
+            Ttl = online ? (stateOffset % 2 == 0 ? 64 : 128) : null,
+            HttpTitle = online && portStates.TryGetValue(80, out string? httpState) && httpState == "Open"
+                ? "Mock Device Web Console"
+                : string.Empty,
+            HttpServerHeader = online && portStates.TryGetValue(80, out string? serverState) && serverState == "Open"
+                ? "MockHttp/1.0"
+                : string.Empty,
+            SshBanner = online && portStates.TryGetValue(22, out string? sshState) && sshState == "Open"
+                ? "SSH-2.0-OpenSSH_Mock"
+                : string.Empty,
+            SnmpSysName = online && deviceType.Contains("Network", StringComparison.OrdinalIgnoreCase)
+                ? hostName
+                : string.Empty,
+            SnmpSysDescr = online && deviceType.Contains("Network", StringComparison.OrdinalIgnoreCase)
+                ? "Mock SNMP system description for UI validation."
+                : string.Empty,
+            SnmpSysObjectId = online && deviceType.Contains("Network", StringComparison.OrdinalIgnoreCase)
+                ? "1.3.6.1.4.1.8072.3.2.10"
+                : string.Empty,
             DiscoveryNotes = online ? "Mock Deep Probe identity for UI validation." : string.Empty,
             Notes = online
                 ? "Mock result for UI validation."

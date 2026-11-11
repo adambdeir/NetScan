@@ -19,6 +19,7 @@ static class Program
             Services.CrashLogger.RegisterGlobalHandlers();
             Services.AppLogger.LogInfo("Application start.");
             Services.IniFile.EnsureDefaultConfiguration();
+            Services.BundledFilesInstaller.InstallOuiDatabase();
 
             Application.Run(new MainForm());
 
