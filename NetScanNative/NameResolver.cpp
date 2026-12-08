@@ -1,13 +1,18 @@
 #include "NameResolver.h"
 
+#include "IpRangeHelper.h"
 #include "UdpDiscoveryHelper.h"
 
 #include <WinSock2.h>
 #include <WS2tcpip.h>
+#include <Windows.h>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <fstream>
+#include <mutex>
 #include <sstream>
+#include <vector>
 
 namespace
 {
@@ -58,6 +63,147 @@ namespace
         {
             return std::isalpha(value) != 0;
         });
+    }
+
+    std::string StripTrailingDot(const std::string& name)
+    {
+        std::string cleaned = name;
+        while (!cleaned.empty() && (cleaned.back() == '.' || cleaned.back() == ' '))
+        {
+            cleaned.pop_back();
+        }
+
+        size_t start = 0;
+        while (start < cleaned.size() && (cleaned[start] == ' ' || cleaned[start] == '.'))
+        {
+            ++start;
+        }
+
+        return start == 0 ? cleaned : cleaned.substr(start);
+    }
+
+    bool LooksLikeIpv4(const std::string& value)
+    {
+        in_addr address{};
+        return inet_pton(AF_INET, value.c_str(), &address) == 1;
+    }
+
+    bool LooksLikeHostNameToken(const std::string& name)
+    {
+        std::string cleaned = StripTrailingDot(name);
+        if (cleaned.empty() || cleaned.size() > 253)
+        {
+            return false;
+        }
+
+        if (LooksLikeIpv4(cleaned))
+        {
+            return false;
+        }
+
+        std::string lowered;
+        lowered.resize(cleaned.size());
+        std::transform(cleaned.begin(), cleaned.end(), lowered.begin(),
+            [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+        if (lowered == "localhost" || lowered == "local" || lowered == "unknown")
+        {
+            return false;
+        }
+
+        bool hasLetter = false;
+        for (unsigned char ch : cleaned)
+        {
+            if (std::isalpha(ch) != 0)
+            {
+                hasLetter = true;
+                continue;
+            }
+
+            if (std::isdigit(ch) != 0 || ch == '-' || ch == '.')
+            {
+                continue;
+            }
+
+            return false;
+        }
+
+        return hasLetter;
+    }
+
+    // One hosts-file row: address in network byte order plus every name on that line.
+    struct HostsFileRow
+    {
+        uint32_t ipAddressNbo = 0;
+        std::vector<std::string> names;
+    };
+
+    const std::vector<HostsFileRow>& LoadHostsFile()
+    {
+        static std::mutex mutex;
+        static bool loaded = false;
+        static std::vector<HostsFileRow> rows;
+
+        std::lock_guard<std::mutex> lock(mutex);
+        if (loaded)
+        {
+            return rows;
+        }
+
+        loaded = true;
+        char windowsDirectory[MAX_PATH]{};
+        if (GetWindowsDirectoryA(windowsDirectory, MAX_PATH) == 0)
+        {
+            return rows;
+        }
+
+        std::string hostsPath = std::string(windowsDirectory) + "\\System32\\drivers\\etc\\hosts";
+        std::ifstream reader(hostsPath);
+        if (!reader)
+        {
+            return rows;
+        }
+
+        std::string line;
+        while (std::getline(reader, line))
+        {
+            size_t comment = line.find('#');
+            if (comment != std::string::npos)
+            {
+                line = line.substr(0, comment);
+            }
+
+            std::stringstream tokens(line);
+            std::string ipText;
+            if (!(tokens >> ipText))
+            {
+                continue;
+            }
+
+            in_addr address{};
+            if (inet_pton(AF_INET, ipText.c_str(), &address) != 1)
+            {
+                continue;
+            }
+
+            HostsFileRow row;
+            row.ipAddressNbo = address.s_addr;
+            std::string name;
+            while (tokens >> name)
+            {
+                name = StripTrailingDot(name);
+                if (LooksLikeHostNameToken(name))
+                {
+                    row.names.push_back(name);
+                }
+            }
+
+            if (!row.names.empty())
+            {
+                rows.push_back(std::move(row));
+            }
+        }
+
+        return rows;
     }
 
     std::string TrimControlChars(const std::string& value)
@@ -440,4 +586,250 @@ bool NameResolver::TryMdnsDiscovery(
 
     AppendNote(notes, notesLength, "mDNS responded but no PTR host name was found.");
     return false;
+}
+
+bool NameResolver::TryHostsFileName(
+    uint32_t ipAddressNbo,
+    char* outputName,
+    int outputNameLength,
+    char* notes,
+    int notesLength)
+{
+    try
+    {
+        const std::vector<HostsFileRow>& rows = LoadHostsFile();
+        std::string bestShort;
+        std::string bestFqdn;
+        for (const HostsFileRow& row : rows)
+        {
+            if (row.ipAddressNbo != ipAddressNbo)
+            {
+                continue;
+            }
+
+            for (const std::string& name : row.names)
+            {
+                if (name.find('.') != std::string::npos)
+                {
+                    if (bestFqdn.empty())
+                    {
+                        bestFqdn = name;
+                    }
+                }
+                else if (bestShort.empty())
+                {
+                    bestShort = name;
+                }
+            }
+        }
+
+        std::string chosen = !bestFqdn.empty() ? bestFqdn : bestShort;
+        if (chosen.empty())
+        {
+            AppendNote(notes, notesLength, "Hosts file has no name for this address.");
+            return false;
+        }
+
+        SetText(outputName, outputNameLength, chosen);
+        return true;
+    }
+    catch (...)
+    {
+        AppendNote(notes, notesLength, "Hosts file lookup raised a native error.");
+        return false;
+    }
+}
+
+bool NameResolver::ConfirmForwardDns(
+    const std::string& name,
+    uint32_t ipAddressNbo,
+    std::string& canonicalName)
+{
+    canonicalName.clear();
+    std::string query = StripTrailingDot(name);
+    if (!LooksLikeHostNameToken(query))
+    {
+        return false;
+    }
+
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_CANONNAME;
+
+    addrinfo* resolved = nullptr;
+    if (getaddrinfo(query.c_str(), nullptr, &hints, &resolved) != 0 || resolved == nullptr)
+    {
+        return false;
+    }
+
+    bool matched = false;
+    std::string canon;
+    for (addrinfo* item = resolved; item != nullptr; item = item->ai_next)
+    {
+        if (item->ai_canonname != nullptr && canon.empty())
+        {
+            canon = StripTrailingDot(item->ai_canonname);
+        }
+
+        if (item->ai_family == AF_INET && item->ai_addr != nullptr)
+        {
+            const sockaddr_in* address = reinterpret_cast<const sockaddr_in*>(item->ai_addr);
+            if (address->sin_addr.s_addr == ipAddressNbo)
+            {
+                matched = true;
+            }
+        }
+    }
+
+    freeaddrinfo(resolved);
+
+    if (!matched)
+    {
+        return false;
+    }
+
+    if (LooksLikeHostNameToken(canon))
+    {
+        canonicalName = canon;
+    }
+    else
+    {
+        canonicalName = query;
+    }
+
+    return true;
+}
+
+bool NameResolver::TryLlmnRForwardName(
+    uint32_t ipAddressNbo,
+    const std::string& candidateName,
+    std::string& confirmedName,
+    char* notes,
+    int notesLength)
+{
+    confirmedName.clear();
+    std::string query = StripTrailingDot(candidateName);
+    if (!LooksLikeHostNameToken(query) || query.find('.') != std::string::npos)
+    {
+        return false;
+    }
+
+    std::vector<unsigned char> packet = {
+        0x00, 0x01,             // transaction id
+        0x00, 0x00,             // flags (standard query)
+        0x00, 0x01,             // qdcount
+        0x00, 0x00,             // ancount
+        0x00, 0x00,             // nscount
+        0x00, 0x00              // arcount
+    };
+
+    AppendDnsQuestionName(packet, query);
+    packet.push_back(0x00);
+    packet.push_back(0x01);     // QTYPE = A
+    packet.push_back(0x00);
+    packet.push_back(0x01);     // QCLASS = IN
+
+    UdpProbeResponse response = UdpDiscoveryHelper::SendReceive(ipAddressNbo, 5355, packet, 1000);
+    if (!response.responded || response.bytes.size() < 12)
+    {
+        AppendNote(notes, notesLength, "LLMNR forward query no response for " + query + ".");
+        return false;
+    }
+
+    const unsigned char* data = response.bytes.data();
+    int length = static_cast<int>(response.bytes.size());
+    int answerCount = (data[6] << 8) | data[7];
+    if (answerCount <= 0)
+    {
+        AppendNote(notes, notesLength, "LLMNR forward query returned no answers for " + query + ".");
+        return false;
+    }
+
+    int offset = 12;
+    ReadDnsName(data, length, offset);
+    offset += 4; // QTYPE + QCLASS
+
+    for (int index = 0; index < answerCount && offset + 10 <= length; ++index)
+    {
+        ReadDnsName(data, length, offset);
+        int type = (data[offset] << 8) | data[offset + 1];
+        offset += 2;
+        offset += 2; // CLASS
+        offset += 4; // TTL
+        int rdLength = (data[offset] << 8) | data[offset + 1];
+        offset += 2;
+
+        if (type == 0x0001 && rdLength == 4 && offset + 4 <= length)
+        {
+            uint32_t answerNbo = 0;
+            std::memcpy(&answerNbo, data + offset, 4);
+            if (answerNbo == ipAddressNbo)
+            {
+                confirmedName = query;
+                return true;
+            }
+        }
+
+        offset += rdLength;
+    }
+
+    AppendNote(notes, notesLength, "LLMNR forward query for " + query + " did not match this address.");
+    return false;
+}
+
+std::string NameResolver::ExtractHostFromUrl(const std::string& url)
+{
+    std::string text = TrimControlChars(url);
+    if (text.empty())
+    {
+        return "";
+    }
+
+    size_t start = 0;
+    size_t scheme = text.find("://");
+    if (scheme != std::string::npos)
+    {
+        start = scheme + 3;
+    }
+    else if (text.rfind("//", 0) == 0)
+    {
+        start = 2;
+    }
+
+    size_t end = start;
+    while (end < text.size())
+    {
+        char ch = text[end];
+        if (ch == '/' || ch == ':' || ch == '?' || ch == '#')
+        {
+            break;
+        }
+
+        ++end;
+    }
+
+    std::string host = StripTrailingDot(text.substr(start, end - start));
+    size_t at = host.rfind('@');
+    if (at != std::string::npos)
+    {
+        host = host.substr(at + 1);
+    }
+
+    if (!LooksLikeHostNameToken(host) || LooksLikeIpv4(host))
+    {
+        return "";
+    }
+
+    return host;
+}
+
+bool NameResolver::IsLikelyHostName(const std::string& name)
+{
+    return LooksLikeHostNameToken(name);
+}
+
+std::string NameResolver::NormalizeHostName(const std::string& name)
+{
+    return StripTrailingDot(TrimControlChars(name));
 }

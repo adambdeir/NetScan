@@ -9,7 +9,8 @@
 // full 65,535-port sweeps. Blocked/no-response ports stay classified as Filtered/TimedOut/No Response.
 //
 // Name priority (strongest wins; weaker methods only append to discoveryNotes):
-//   SNMP sysName > Reverse DNS > NetBIOS > mDNS > LLMNR > WS-Discovery > SSDP > HTTP Title > TLS > MAC
+//   SNMP sysName > Reverse DNS / Hosts / Forward DNS > NetBIOS > mDNS > LLMNR >
+//   HTTP Location/Host > WS-Discovery > SSDP > TLS certificate > HTTP Title
 //
 // Manufacturer priority:
 //   SNMP > SSDP > WS-Discovery > HTTP > mDNS > TLS > MAC OUI > Unknown Manufacturer

@@ -50,7 +50,9 @@ public static class IniFile
                     "# Future scanner settings, API tokens, feature flags, or bridge options can be added here.",
                     $"OutputFolder={AppLogger.BaseFolder}\\",
                     "# Size of NetScan.log, in MB, at which NetScan asks whether to save a copy or start fresh.",
-                    $"{LogSizeLimitKey}={DefaultLogSizeLimitMegabytes}"
+                    $"{LogSizeLimitKey}={DefaultLogSizeLimitMegabytes}",
+                    "# Extra TCP ports merged with the built-in list. Comma-separated. Used for appliance UIs.",
+                    $"{PortListHelper.ExtraTcpPortsKey}={PortListHelper.DefaultExtraTcpPorts}"
                 };
 
                 File.WriteAllLines(IniFilePath, lines);
@@ -60,6 +62,8 @@ public static class IniFile
             {
                 AppLogger.LogInfo($"INI file found at {IniFilePath}.");
             }
+
+            PortListHelper.EnsureIniKey();
         }
         catch (Exception ex)
         {

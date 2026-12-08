@@ -186,7 +186,7 @@ internal static class NativeScannerInterop
 
         public int PortCount;
 
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)]
         public NativePortResult[] Ports;
 
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]

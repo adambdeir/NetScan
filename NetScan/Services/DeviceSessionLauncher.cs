@@ -10,6 +10,8 @@ public sealed class OpenPortAction
 {
     public string IpAddress { get; init; } = string.Empty;
 
+    public string HostName { get; init; } = string.Empty;
+
     public int Port { get; init; }
 
     public string ServiceName { get; init; } = string.Empty;
@@ -30,9 +32,17 @@ public sealed class OpenPortAction
 /// </summary>
 public static class DeviceSessionLauncher
 {
-    private static readonly HashSet<int> HttpPorts = new() { 80, 8000, 8008, 8080, 8081, 8088, 8880, 8888 };
+    private static readonly HashSet<int> HttpPorts = new()
+    {
+        80, 81, 88, 800, 3000, 5000, 5001, 5004, 8000, 8008, 8080, 8081, 8088, 8880, 8888, 9000, 9090
+    };
 
     private static readonly HashSet<int> HttpsPorts = new() { 443, 4443, 8443, 9443, 10443 };
+
+    private static readonly HashSet<int> NonBrowserPorts = new()
+    {
+        21, 22, 23, 25, 53, 135, 139, 445, 554, 1433, 3306, 3389, 5432, 5900
+    };
 
     private static readonly Dictionary<int, string> ServiceNames = new()
     {
@@ -48,14 +58,27 @@ public static class DeviceSessionLauncher
         [445] = "SMB",
         [554] = "RTSP",
         [3389] = "RDP",
+        [3000] = "HTTP",
+        [5000] = "HTTP",
+        [5004] = "HTTP",
+        [8000] = "HTTP",
+        [8008] = "HTTP",
         [8080] = "HTTP",
-        [8443] = "HTTPS"
+        [8081] = "HTTP",
+        [8443] = "HTTPS",
+        [8888] = "HTTP",
+        [9000] = "HTTP",
+        [9090] = "HTTP"
     };
 
     /// <summary>
     /// Builds the expandable port rows for one device, limited to ports recorded as open.
+    /// hostName is used when opening a browser so name-based virtual hosts work.
     /// </summary>
-    public static List<OpenPortAction> BuildOpenPortActions(string ipAddress, IEnumerable<KeyValuePair<int, string>> portStates)
+    public static List<OpenPortAction> BuildOpenPortActions(
+        string ipAddress,
+        IEnumerable<KeyValuePair<int, string>> portStates,
+        string? hostName = null)
     {
         var actions = new List<OpenPortAction>();
         foreach (KeyValuePair<int, string> portState in portStates.OrderBy(item => item.Key))
@@ -66,7 +89,7 @@ public static class DeviceSessionLauncher
             }
 
             string serviceName = ServiceNames.TryGetValue(portState.Key, out string? known) ? known : "TCP";
-            string kind = Classify(portState.Key);
+            string kind = Classify(portState.Key, serviceName);
             string label = kind switch
             {
                 "browser" => "Open in browser",
@@ -79,6 +102,7 @@ public static class DeviceSessionLauncher
             actions.Add(new OpenPortAction
             {
                 IpAddress = ipAddress,
+                HostName = hostName?.Trim() ?? string.Empty,
                 Port = portState.Key,
                 ServiceName = serviceName,
                 Kind = kind,
@@ -116,7 +140,7 @@ public static class DeviceSessionLauncher
     /// <summary>
     /// Classifies a port into the session kind the grid can launch.
     /// </summary>
-    private static string Classify(int port)
+    private static string Classify(int port, string serviceName)
     {
         if (port == 22)
         {
@@ -133,7 +157,18 @@ public static class DeviceSessionLauncher
             return "ftp";
         }
 
-        if (HttpPorts.Contains(port) || HttpsPorts.Contains(port))
+        if (HttpsPorts.Contains(port) || HttpPorts.Contains(port))
+        {
+            return "browser";
+        }
+
+        if (!string.IsNullOrWhiteSpace(serviceName) &&
+            serviceName.Contains("HTTP", StringComparison.OrdinalIgnoreCase))
+        {
+            return "browser";
+        }
+
+        if (!NonBrowserPorts.Contains(port))
         {
             return "browser";
         }
@@ -143,15 +178,18 @@ public static class DeviceSessionLauncher
 
     /// <summary>
     /// Opens the default browser at the device address. HTTPS ports use https.
+    /// A discovered host name is preferred so nginx name-based sites open the same way a typed URL does.
     /// </summary>
     private static string LaunchBrowser(OpenPortAction action)
     {
-        bool secure = HttpsPorts.Contains(action.Port);
+        bool secure = HttpsPorts.Contains(action.Port) ||
+                      string.Equals(action.ServiceName, "HTTPS", StringComparison.OrdinalIgnoreCase);
         string scheme = secure ? "https" : "http";
+        string host = !string.IsNullOrWhiteSpace(action.HostName) ? action.HostName : action.IpAddress;
         bool defaultPort = (secure && action.Port == 443) || (!secure && action.Port == 80);
         string url = defaultPort
-            ? $"{scheme}://{action.IpAddress}/"
-            : $"{scheme}://{action.IpAddress}:{action.Port}/";
+            ? $"{scheme}://{host}/"
+            : $"{scheme}://{host}:{action.Port}/";
 
         Process.Start(new ProcessStartInfo
         {

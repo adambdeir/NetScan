@@ -427,10 +427,10 @@ void ScannerEngine::ScanHost(uint32_t ipAddressNbo, NativeDiscoveredAsset& asset
 void ScannerEngine::PopulateTcpResults(uint32_t ipAddressNbo, NativeDiscoveredAsset& asset)
 {
     std::vector<int> ports = BuildPorts(options_);
-    // NativeDiscoveredAsset::ports holds 16 results. Extra requested ports are not probed.
-    if (ports.size() > 16)
+    // NativeDiscoveredAsset::ports holds 24 results. Extra requested ports are not probed.
+    if (ports.size() > 24)
     {
-        ports.resize(16);
+        ports.resize(24);
     }
 
     const int timeoutMs = std::max(100, options_.tcpTimeoutMs);

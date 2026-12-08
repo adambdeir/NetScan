@@ -407,7 +407,17 @@ std::string TcpScanner::GetServiceName(int port)
     case 443: return "HTTPS";
     case 445: return "SMB";
     case 554: return "RTSP";
+    case 3000: return "HTTP";
+    case 5000: return "HTTP";
+    case 5004: return "HTTP";
+    case 8000: return "HTTP";
+    case 8008: return "HTTP";
     case 8080: return "HTTP-ALT";
+    case 8081: return "HTTP";
+    case 8443: return "HTTPS";
+    case 8888: return "HTTP";
+    case 9000: return "HTTP";
+    case 9090: return "HTTP";
     case 3389: return "RDP";
     default: return "TCP";
     }

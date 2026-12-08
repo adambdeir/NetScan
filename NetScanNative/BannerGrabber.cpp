@@ -25,19 +25,36 @@ std::string BannerGrabber::Grab(uint32_t ipAddressNbo, SOCKET connectedSocket, i
         return GrabSsh(connectedSocket);
     }
 
-    if (port == 80 || port == 8080)
-    {
-        return GrabHttp(ipAddressNbo, connectedSocket, port);
-    }
-
     if (port == 554)
     {
         return GrabRtsp(ipAddressNbo, connectedSocket);
     }
 
-    if (port == 443)
+    switch (port)
     {
-        return "HTTPS open - TLS banner inspection deferred";
+    case 21:
+    case 23:
+    case 25:
+    case 53:
+    case 135:
+    case 139:
+    case 445:
+    case 3389:
+        return "";
+    default:
+        break;
+    }
+
+    // Any remaining open TCP port may be a web UI. A non-HTTP reply is ignored.
+    std::string httpBanner = GrabHttp(ipAddressNbo, connectedSocket, port);
+    if (!httpBanner.empty())
+    {
+        return httpBanner;
+    }
+
+    if (port == 443 || port == 8443)
+    {
+        return "HTTPS open";
     }
 
     return "";
@@ -105,18 +122,29 @@ std::string BannerGrabber::ExtractHttpSummary(const std::string& response)
     std::string statusLine;
     std::string serverLine;
 
-    if (std::getline(reader, statusLine))
+    if (!std::getline(reader, statusLine))
     {
-        while (std::getline(reader, line))
-        {
-            std::string lowered = line;
-            std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+        return "";
+    }
 
-            if (lowered.rfind("server:", 0) == 0)
-            {
-                serverLine = line;
-                break;
-            }
+    std::string loweredStatus = statusLine;
+    std::transform(loweredStatus.begin(), loweredStatus.end(), loweredStatus.begin(),
+        [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+    if (loweredStatus.find("http/") == std::string::npos)
+    {
+        return "";
+    }
+
+    while (std::getline(reader, line))
+    {
+        std::string lowered = line;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+            [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+
+        if (lowered.rfind("server:", 0) == 0)
+        {
+            serverLine = line;
+            break;
         }
     }
 

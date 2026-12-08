@@ -122,7 +122,8 @@ struct NativeDiscoveredAsset
     char deviceType[64];
 
     int portCount;
-    NativePortResult ports[16];
+    // Must match NativeScannerInterop NativePortResult SizeConst. Extra requested ports are truncated.
+    NativePortResult ports[24];
 
     char lastResponseUtc[32];
     char notes[512];

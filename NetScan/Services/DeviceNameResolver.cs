@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.RegularExpressions;
 using NetScan.Models;
 
 namespace NetScan.Services;
@@ -19,6 +20,13 @@ public sealed class DeviceNameResolver
 
     private const int ReverseDnsTimeoutMs = 1000;
 
+    private static readonly Regex HttpLocationRegex = new(
+        @"HTTP Location:\s*(\S+)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly object HostsFileSync = new();
+    private static Dictionary<string, List<string>>? hostsFileNamesByIp;
+
     #endregion
 
     #region Public Methods
@@ -30,7 +38,10 @@ public sealed class DeviceNameResolver
     {
         try
         {
+            TryFillHostsFileName(result);
+            TryFillHttpLocationName(result);
             await TryFillReverseDnsAsync(result, cancellationToken);
+            await TryConfirmForwardDnsAsync(result, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -121,6 +132,243 @@ public sealed class DeviceNameResolver
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Fills a blank host name from this computer's hosts file. Browsers use the same file for
+    /// names such as ai-server that were never published as PTR records.
+    /// </summary>
+    private static void TryFillHostsFileName(DeviceScanResult result)
+    {
+        if (!string.IsNullOrWhiteSpace(result.HostName) && !string.IsNullOrWhiteSpace(result.ResolvedName))
+        {
+            return;
+        }
+
+        Dictionary<string, List<string>> map = LoadHostsFile();
+        if (!map.TryGetValue(result.IpAddress, out List<string>? names) || names.Count == 0)
+        {
+            return;
+        }
+
+        string best = names.FirstOrDefault(name => name.Contains('.', StringComparison.Ordinal)) ?? names[0];
+        ApplyNameIfEmpty(result, best, "Hosts file");
+    }
+
+    /// <summary>
+    /// Pulls a host name out of an HTTP Location redirect already captured in discovery notes.
+    /// </summary>
+    private static void TryFillHttpLocationName(DeviceScanResult result)
+    {
+        if (string.IsNullOrWhiteSpace(result.DiscoveryNotes))
+        {
+            return;
+        }
+
+        Match match = HttpLocationRegex.Match(result.DiscoveryNotes);
+        if (!match.Success)
+        {
+            return;
+        }
+
+        string? host = ExtractHostFromUrl(match.Groups[1].Value);
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return;
+        }
+
+        ApplyNameIfEmpty(result, host, "HTTP Location");
+    }
+
+    /// <summary>
+    /// Confirms candidate names with a forward lookup (hosts file + DNS search suffixes + A records).
+    /// A confirmed FQDN is preferred over a short name.
+    /// </summary>
+    private static async Task TryConfirmForwardDnsAsync(DeviceScanResult result, CancellationToken cancellationToken)
+    {
+        var candidates = new[] { result.HostName, result.NetBiosName, result.ResolvedName, result.SnmpSysName }
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim().TrimEnd('.'))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (string candidate in candidates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string? confirmed = await ForwardDnsWithTimeoutAsync(candidate, result.IpAddress, cancellationToken);
+            if (string.IsNullOrWhiteSpace(confirmed))
+            {
+                continue;
+            }
+
+            ApplyNameIfEmpty(result, confirmed, "Forward DNS");
+            if (string.IsNullOrWhiteSpace(result.HostName) ||
+                (!result.HostName.Contains('.', StringComparison.Ordinal) && confirmed.Contains('.', StringComparison.Ordinal)))
+            {
+                result.HostName = confirmed;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resolves a name and returns it only when one of the addresses matches the scanned IP.
+    /// </summary>
+    private static async Task<string?> ForwardDnsWithTimeoutAsync(
+        string name,
+        string ipAddress,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            Task<IPHostEntry> lookupTask = Dns.GetHostEntryAsync(name);
+            Task completed = await Task.WhenAny(lookupTask, Task.Delay(ReverseDnsTimeoutMs, cancellationToken));
+            if (completed != lookupTask)
+            {
+                _ = ObserveLateDnsFailureAsync(lookupTask);
+                return null;
+            }
+
+            IPHostEntry entry = await lookupTask;
+            bool matches = entry.AddressList.Any(address =>
+                string.Equals(address.ToString(), ipAddress, StringComparison.OrdinalIgnoreCase));
+            if (!matches)
+            {
+                return null;
+            }
+
+            string hostName = string.IsNullOrWhiteSpace(entry.HostName) ? name : entry.HostName.Trim().TrimEnd('.');
+            return string.IsNullOrWhiteSpace(hostName) ? null : hostName;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Sets HostName/ResolvedName only when they are still blank.
+    /// </summary>
+    private static void ApplyNameIfEmpty(DeviceScanResult result, string name, string source)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(result.HostName))
+        {
+            result.HostName = name;
+        }
+
+        if (string.IsNullOrWhiteSpace(result.ResolvedName))
+        {
+            result.ResolvedName = name;
+            if (string.IsNullOrWhiteSpace(result.NameSource))
+            {
+                result.NameSource = source;
+            }
+        }
+        else if (!string.Equals(result.ResolvedName, name, StringComparison.OrdinalIgnoreCase))
+        {
+            result.DiscoveryNotes = AppendNote(result.DiscoveryNotes, $"{source} also reported: {name}");
+        }
+    }
+
+    /// <summary>
+    /// Reads the Windows hosts file once and maps IPv4 addresses to names.
+    /// </summary>
+    private static Dictionary<string, List<string>> LoadHostsFile()
+    {
+        lock (HostsFileSync)
+        {
+            if (hostsFileNamesByIp != null)
+            {
+                return hostsFileNamesByIp;
+            }
+
+            hostsFileNamesByIp = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"drivers\etc\hosts");
+                if (!File.Exists(path))
+                {
+                    return hostsFileNamesByIp;
+                }
+
+                foreach (string rawLine in File.ReadAllLines(path))
+                {
+                    string line = rawLine;
+                    int comment = line.IndexOf('#');
+                    if (comment >= 0)
+                    {
+                        line = line[..comment];
+                    }
+
+                    string[] parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length < 2 || !IPAddress.TryParse(parts[0], out IPAddress? ip) ||
+                        ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                    {
+                        continue;
+                    }
+
+                    string key = ip.ToString();
+                    if (!hostsFileNamesByIp.TryGetValue(key, out List<string>? names))
+                    {
+                        names = new List<string>();
+                        hostsFileNamesByIp[key] = names;
+                    }
+
+                    for (int index = 1; index < parts.Length; index++)
+                    {
+                        string host = parts[index].Trim().TrimEnd('.');
+                        if (!string.IsNullOrWhiteSpace(host) && !names.Contains(host, StringComparer.OrdinalIgnoreCase))
+                        {
+                            names.Add(host);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.LogError("Failed to read the hosts file for name enrichment.", ex);
+            }
+
+            return hostsFileNamesByIp;
+        }
+    }
+
+    /// <summary>
+    /// Returns the host label from an HTTP URL, or null when the URL points at a raw IP.
+    /// </summary>
+    private static string? ExtractHostFromUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return null;
+        }
+
+        string text = url.Trim();
+        if (!text.Contains("://", StringComparison.Ordinal))
+        {
+            text = "http://" + text.TrimStart('/');
+        }
+
+        if (!Uri.TryCreate(text, UriKind.Absolute, out Uri? uri))
+        {
+            return null;
+        }
+
+        string host = uri.IdnHost;
+        if (string.IsNullOrWhiteSpace(host) || IPAddress.TryParse(host, out _))
+        {
+            return null;
+        }
+
+        return host.Trim().TrimEnd('.');
     }
 
     /// <summary>

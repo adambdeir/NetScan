@@ -15,8 +15,6 @@ public partial class MainForm : Form
 {
     #region Fields
 
-    private static readonly int[] PortsToScan = { 21, 22, 23, 25, 53, 80, 135, 139, 443, 445, 554, 8080, 3389, 8443 };
-
     private readonly INetworkScanner scanner = new NativeNetworkScannerBridge();
     private readonly DeviceNameResolver deviceNameResolver = new();
     private readonly AssetHistoryStore assetHistoryStore = new();
@@ -1220,7 +1218,7 @@ public partial class MainForm : Form
             OutputFolder = outputFolder,
             RequestedAt = DateTime.Now,
             IncludeIcmp = true,
-            PortsToScan = PortsToScan.ToList()
+            PortsToScan = PortListHelper.GetPortsToScan()
         };
 
         ApplyDeepProbeOptions(request);
@@ -1242,7 +1240,7 @@ public partial class MainForm : Form
             OutputFolder = outputFolder,
             RequestedAt = DateTime.Now,
             IncludeIcmp = true,
-            PortsToScan = PortsToScan.ToList()
+            PortsToScan = PortListHelper.GetPortsToScan()
         };
 
         ApplyDeepProbeOptions(request);
@@ -2340,6 +2338,25 @@ public partial class MainForm : Form
     }
 
     /// <summary>
+    /// Prefers a real host/FQDN so browser launches hit name-based virtual hosts.
+    /// </summary>
+    private static string FirstHostName(DeviceScanResult result)
+    {
+        if (!string.IsNullOrWhiteSpace(result.HostName))
+        {
+            return result.HostName.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(result.ResolvedName) &&
+            result.ResolvedName.IndexOf(' ') < 0)
+        {
+            return result.ResolvedName.Trim();
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>
     /// Shows a disclosure mark on addresses that have at least one open port.
     /// </summary>
     private string FormatIpCell(DeviceScanResult result)
@@ -2359,7 +2376,10 @@ public partial class MainForm : Form
     /// </summary>
     private void ToggleExpandedPorts(DataGridViewRow row, DeviceScanResult result)
     {
-        List<OpenPortAction> actions = DeviceSessionLauncher.BuildOpenPortActions(result.IpAddress, result.PortStates);
+        List<OpenPortAction> actions = DeviceSessionLauncher.BuildOpenPortActions(
+            result.IpAddress,
+            result.PortStates,
+            FirstHostName(result));
         if (actions.Count == 0)
         {
             lblStatus.Text = $"{result.IpAddress} has no open ports to expand.";
@@ -2387,7 +2407,10 @@ public partial class MainForm : Form
     private void InsertExpandedPortRows(DataGridViewRow deviceRow, DeviceScanResult result)
     {
         RemoveExpandedPortRows(deviceRow.Index);
-        List<OpenPortAction> actions = DeviceSessionLauncher.BuildOpenPortActions(result.IpAddress, result.PortStates);
+        List<OpenPortAction> actions = DeviceSessionLauncher.BuildOpenPortActions(
+            result.IpAddress,
+            result.PortStates,
+            FirstHostName(result));
         int insertAt = deviceRow.Index + 1;
         foreach (OpenPortAction action in actions)
         {

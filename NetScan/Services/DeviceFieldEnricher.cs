@@ -35,8 +35,17 @@ public static class DeviceFieldEnricher
         [3389] = "RDP",
         [5432] = "PostgreSQL",
         [5900] = "VNC",
+        [3000] = "HTTP",
+        [5000] = "HTTP",
+        [5004] = "HTTP",
+        [8000] = "HTTP",
+        [8008] = "HTTP",
         [8080] = "HTTP Alt",
+        [8081] = "HTTP",
         [8443] = "HTTPS Alt",
+        [8888] = "HTTP",
+        [9000] = "HTTP",
+        [9090] = "HTTP",
         [9100] = "Printer RAW"
     };
 
@@ -159,7 +168,11 @@ public static class DeviceFieldEnricher
         var findings = new List<string>();
         int score = 0;
 
-        result.UsesInsecureHttp = IsPortOpen(result, 80) || IsPortOpen(result, 8080);
+        result.UsesInsecureHttp = result.PortStates.Any(item =>
+            IsOpen(item.Value) &&
+            (item.Key == 80 || item.Key == 8080 || item.Key == 8000 || item.Key == 8008 ||
+             item.Key == 8081 || item.Key == 8888 || item.Key == 3000 || item.Key == 5000 ||
+             item.Key == 5004 || item.Key == 9000 || item.Key == 9090));
         result.HasFtpOpen = IsPortOpen(result, 21);
         result.HasTelnetOpen = IsPortOpen(result, 23);
         result.HasRdpOpen = IsPortOpen(result, 3389);
